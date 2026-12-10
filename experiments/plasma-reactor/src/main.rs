@@ -10,18 +10,20 @@ use winit::{
     dpi::LogicalSize,
     event::{ElementState, KeyEvent, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
-    keyboard::{Key, NamedKey},
+    keyboard::{Key, KeyCode, NamedKey, PhysicalKey},
     window::{Window, WindowId},
 };
 
 type AppError = Box<dyn Error>;
 
 struct Inputs {
+    wireframe: bool,
     server: Option<events::EventServer>,
     source: Option<(String, String)>,
 }
 
 struct Reactor {
+    wireframe: bool,
     window: Arc<Window>,
     renderer: renderer::Renderer,
     last_frame: Instant,
@@ -48,6 +50,7 @@ impl Reactor {
             |server| format!("127.0.0.1:{}", server.port()),
         );
         Ok(Self {
+            wireframe: inputs.wireframe,
             window,
             renderer,
             last_frame: Instant::now(),
@@ -92,6 +95,7 @@ impl Reactor {
         self.satellites.update(now);
         let latest = self.satellites.latest();
         let info = hud::HudInfo {
+            wireframe: self.wireframe,
             active: self.satellites.len(),
             latest: latest.map(|(source, _)| source),
             demo: latest.is_some_and(|(_, demo)| demo),
@@ -147,12 +151,17 @@ impl ApplicationHandler for App {
                 event:
                     KeyEvent {
                         logical_key,
+                        physical_key,
                         state: ElementState::Pressed,
                         repeat: false,
                         ..
                     },
                 ..
             } => match logical_key {
+                _ if physical_key == PhysicalKey::Code(KeyCode::KeyW) => {
+                    reactor.wireframe = !reactor.wireframe;
+                    reactor.request_frame();
+                }
                 Key::Named(NamedKey::Escape) => event_loop.exit(),
                 Key::Named(NamedKey::Space) => reactor.impulse = 1.0,
                 Key::Named(NamedKey::Tab) => {
@@ -198,7 +207,11 @@ fn main() -> Result<(), AppError> {
         );
     }
     let mut app = App {
-        inputs: Some(Inputs { source, server }),
+        inputs: Some(Inputs {
+            source,
+            server,
+            wireframe: options.wireframe,
+        }),
         ..Default::default()
     };
     EventLoop::new()?.run_app(&mut app)?;

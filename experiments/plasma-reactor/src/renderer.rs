@@ -466,7 +466,17 @@ impl Renderer {
 
         let [x, y, w, h] = self.viewport;
         let (width, height) = (w.max(1) as f32, h.max(1) as f32);
-        let uniforms = [width, height, time, dt, impulse, width / height, 0.0, 0.0];
+        let wireframe = if info.wireframe { 1.0 } else { 0.0 };
+        let uniforms = [
+            width,
+            height,
+            time,
+            dt,
+            impulse,
+            width / height,
+            wireframe,
+            0.0,
+        ];
         self.queue
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&uniforms));
         self.queue

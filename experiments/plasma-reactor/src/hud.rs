@@ -15,6 +15,7 @@ const AMBER: Color = [0.99, 0.56, 0.25, 1.0];
 const BLUE: Color = [0.34, 0.61, 0.78, 1.0];
 
 pub struct HudInfo<'a> {
+    pub wireframe: bool,
     pub active: usize,
     pub latest: Option<&'a str>,
     pub api: &'a str,
@@ -244,6 +245,15 @@ impl Paint<'_> {
                 TEXT,
                 sw - pad * 2.0,
             );
+            if sw >= 280.0 {
+                let style = if info.wireframe {
+                    "[W] WIREFRAME"
+                } else {
+                    "[W] PLASMA"
+                };
+                let width = style.len() as f32 * 11.5 * ADVANCE + 1.0;
+                self.text(sx + sw - pad - width, sy + pad, 11.5, style, MINT, width);
+            }
             let unit = if info.active == 1 {
                 "SATELLITE"
             } else {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.1 — 2026-12-10
+
+- Added a [wireframe material](docs/screenshots/plasma-wireframe.png) to the native Plasma Reactor. Press W to change materials in the workspace or immersive view, or pass `--wireframe` at launch.
+- Verified the material switch in both views and the arrival of a message satellite in the native Metal window. All 7 Rust tests and 511 Python tests passed.
+
 ## 0.16.0 — 2026-12-10
 
 - The native Plasma Reactor now pairs its GPU scene with a syntax-highlighted source panel. It types bundled shaders or an explicitly selected local file. Tab restores the immersive view.

@@ -4,7 +4,8 @@ struct Frame {
     dt: f32,
     impulse: f32,
     aspect: f32,
-    pad: vec2<f32>,
+    wireframe: f32,
+    pad: f32,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;

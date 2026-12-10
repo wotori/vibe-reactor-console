@@ -8,6 +8,8 @@ cargo run --locked -p plasma-reactor -- --listen 8765
 
 Run from the repository root with a current stable Rust toolchain. On macOS the renderer uses Metal. **Tab** switches between the workspace and the immersive reactor, **Space** sends a manual pulse and **Esc** closes the window. [Watch two messages arrive](../../docs/screenshots/plasma-workspace.mp4).
 
+Press **W** to switch between plasma and wireframe in either view. To start with the wireframe and the local event input, run `cargo run --locked -p plasma-reactor -- --wireframe --listen 8765`. [Wireframe preview](../../docs/screenshots/plasma-wireframe.png).
+
 The default source is a snapshot of the WGSL files compiled into the binary. Add `--source devos/bindings.py` to type a UTF-8 file from disk instead (up to 512 KiB, read at startup). Omit `--listen` to run offline.
 
 ### Work messages

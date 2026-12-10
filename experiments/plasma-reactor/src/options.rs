@@ -5,13 +5,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "plasma-reactor [--listen PORT] [--source FILE]\n\
+const USAGE: &str = "plasma-reactor [--wireframe] [--listen PORT] [--source FILE]\n\
+    --wireframe    Start with the wireframe material\n\
     --listen PORT  Receive work.message events on 127.0.0.1\n\
     --source FILE  Type this local UTF-8 file in the source panel\n\
-    Tab  Toggle the source panel     Space  Pulse     Esc  Quit";
+    W  Switch plasma/wireframe     Tab  Toggle the source panel     Space  Pulse     Esc  Quit";
 
 #[derive(Default)]
 pub struct Options {
+    pub wireframe: bool,
     pub port: Option<u16>,
     pub source: Option<PathBuf>,
 }
@@ -23,6 +25,8 @@ impl Options {
             if arg == "--help" || arg == "-h" {
                 println!("{USAGE}");
                 return Ok(None);
+            } else if arg == "--wireframe" {
+                options.wireframe = true;
             } else if arg == "--listen" {
                 let value = args.next().ok_or("--listen requires a port")?;
                 options.port = Some(

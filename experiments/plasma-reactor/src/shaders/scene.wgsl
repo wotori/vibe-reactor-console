@@ -108,6 +108,62 @@ fn flame_surface(normal: vec3<f32>, t: f32) -> vec3<f32> {
     return color + inner_limb * fresnel * (0.36 + 0.94 * current);
 }
 
+fn drafting_grid(p: vec2<f32>, pixel: f32) -> vec3<f32> {
+    let minor = abs(fract(p / 0.12 + 0.5) - 0.5) * 0.12;
+    let major = abs(fract(p / 0.48 + 0.5) - 0.5) * 0.48;
+    let minor_line = 1.0 - smoothstep(0.0, pixel, min(minor.x, minor.y));
+    let major_line = 1.0 - smoothstep(0.0, pixel * 1.4, min(major.x, major.y));
+    let joint = 1.0 - smoothstep(0.002, 0.002 + pixel, length(major));
+    let falloff = 0.18 + 0.82 * exp(-dot(p, p) * 0.68);
+    return vec3<f32>(0.0015, 0.004, 0.009)
+        + vec3<f32>(0.012, 0.050, 0.067) * falloff * (minor_line * 0.42 + major_line + joint);
+}
+
+fn wire_surface(n: vec3<f32>, t: f32, pixel: f32, flare: f32) -> vec3<f32> {
+    // Each octant projects onto one triangular face of an octahedron. Its
+    // three signed barycentric coordinates share their edges across faces.
+    let a = t * 0.19 + 0.36;
+    let c = cos(a);
+    let s = sin(a);
+    let tilt = mat3x3<f32>(
+        vec3<f32>(0.93969, -0.34202, 0.0),
+        vec3<f32>(0.32139, 0.88302, -0.34202),
+        vec3<f32>(0.11698, 0.32139, 0.93969)
+    );
+    let spin = mat3x3<f32>(vec3<f32>(c, 0.0, s), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(-s, 0.0, c));
+    let rotation = spin * tilt;
+    let object = rotation * n;
+    let signs = sign(object);
+    let denom = dot(abs(object), vec3<f32>(1.0));
+    let face = object / denom;
+    let divisions = 8.0;
+    let edge = abs(fract(face * divisions + 0.5) - 0.5);
+
+    // Project each grid family's footprint onto a screen pixel. Suppress a
+    // family once several wires collapse into one pixel at the silhouette.
+    let normal_step = pixel / CORE_RADIUS;
+    let z = max(n.z, 0.035);
+    let tx = rotation * vec3<f32>(1.0, 0.0, -n.x / z);
+    let ty = rotation * vec3<f32>(0.0, 1.0, -n.y / z);
+    let dx = (tx - face * dot(signs, tx)) * (normal_step * divisions / denom);
+    let dy = (ty - face * dot(signs, ty)) * (normal_step * divisions / denom);
+    let footprint = max(sqrt(dx * dx + dy * dy), vec3<f32>(0.0001));
+    let distance_px = edge / footprint;
+    let width = max(0.72, 0.0021 / pixel);
+    let strokes = (1.0 - smoothstep(vec3<f32>(width * 0.32), vec3<f32>(width + 0.6), distance_px))
+                * (1.0 - smoothstep(vec3<f32>(0.24), vec3<f32>(0.65), footprint));
+    let wire = max(strokes.x, max(strokes.y, strokes.z));
+    let node = min(strokes.x, min(strokes.y, strokes.z));
+    let diffuse = 0.35 + 0.65 * max(dot(n, vec3<f32>(-0.51, 0.66, 0.55)), 0.0);
+    let latitude = object.y;
+    let ring = exp(-abs(latitude - 0.34 - 0.19 * sin(t * 0.37)) * 22.0);
+    // A fresh impulse starts at the south pole and travels north as it decays.
+    let wave = smoothstep(0.07, 0.36, flare) * exp(-abs(latitude - (1.22 - 2.36 * flare)) * 12.0);
+    let tint = mix(vec3<f32>(0.10, 0.98, 0.96), COPPER_LIGHT, max(ring * 0.82, wave));
+    let fill = vec3<f32>(0.002, 0.014, 0.026) * (0.28 + diffuse) + CYAN_LIGHT * 0.011 * n.z;
+    return fill + tint * wire * diffuse * (1.55 + 2.4 * wave) + ICE_LIGHT * node * 0.42;
+}
+
 @fragment
 fn fs_scene(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let p = (uv * 2.0 - 1.0) * vec2<f32>(frame.aspect, -1.0) / field_scale();
@@ -115,18 +171,24 @@ fn fs_scene(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let pixel = 2.0 / (frame.resolution.y * field_scale());
     let t = frame.time;
     let flare = max(0.0, frame.impulse);
+    let wireframe = frame.wireframe > 0.5;
     var light = vec3<f32>(0.0014, 0.0024, 0.0051);
-    light += vec3<f32>(0.32, 0.61, 0.66) * star_dust(p, pixel);
+    if wireframe {
+        light = drafting_grid(p, pixel);
+    } else {
+        light += vec3<f32>(0.32, 0.61, 0.66) * star_dust(p, pixel);
+    }
 
     let from_limb = r - CORE_RADIUS;
     let radial = p / max(r, 0.0001);
     let amber_side = smoothstep(0.35, 1.0, dot(radial, vec2<f32>(-0.91, 0.41)));
-    let rim_tint = mix(CYAN_LIGHT, COPPER_LIGHT, amber_side);
+    let rim_tint = select(mix(CYAN_LIGHT, COPPER_LIGHT, amber_side), ICE_LIGHT * 0.75, wireframe);
     if from_limb > -pixel {
         let outside = max(0.0, from_limb);
-        light += rim_tint * (0.043 * exp(-outside * 5.8) + 0.20 * exp(-outside * 33.0));
+        light += rim_tint * (0.043 * exp(-outside * 5.8) + 0.20 * exp(-outside * 33.0))
+               * select(1.0, 0.28, wireframe);
         // Nested, broken arcs just above the limb, like solar prominences.
-        if outside < 0.088 {
+        if !wireframe && outside < 0.088 {
             let azimuth = atan2(radial.y, radial.x);
             let coil = sin(azimuth * 11.0 - t * 0.38 + sin(azimuth * 5.0 + t * 0.25));
             let envelope = pow(max(0.0, coil), 2.0);
@@ -139,7 +201,13 @@ fn fs_scene(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     if from_limb < pixel {
         let n = vec3<f32>(p / CORE_RADIUS, sqrt(max(0.0, 1.0 - r * r / (CORE_RADIUS * CORE_RADIUS))));
         let cover = 1.0 - smoothstep(-pixel, pixel, from_limb);
-        light = mix(light, flame_surface(n, t) * (1.0 + 0.54 * flare), cover);
+        var surface: vec3<f32>;
+        if wireframe {
+            surface = wire_surface(n, t, pixel, flare);
+        } else {
+            surface = flame_surface(n, t) * (1.0 + 0.54 * flare);
+        }
+        light = mix(light, surface, cover);
     }
     light += rim_tint * exp(-abs(from_limb) / max(pixel * 0.9, 0.0010)) * (0.78 + 0.65 * flare);
 
@@ -152,7 +220,7 @@ fn fs_scene(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
                                 1.32 - t * 0.23, COPPER_LIGHT * 0.68, pixel);
     }
     let trails = textureSampleLevel(particle_trails, trail_sampler, uv, 0.0).rgb;
-    light += trails;
+    light += trails * select(1.0, 0.23, wireframe);
     for (var i = 0u; i < 8u; i++) {
         light = draw_satellite(light, p, satellites[i], pixel);
     }
