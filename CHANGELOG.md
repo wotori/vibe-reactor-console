@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.0 — 2026-12-10
+
+- The native Plasma Reactor now pairs its GPU scene with a syntax-highlighted source panel. It types bundled shaders or an explicitly selected local file. Tab restores the immersive view.
+- An opt-in loopback HTTP API receives work-message events. Each new message sends an impulse through the core and puts a gold satellite into orbit. Sources, demo/live origin and the active count appear in the window. An optional Apple Mail rule can publish real arrivals using the message ID alone. [Usage and recording](experiments/plasma-reactor/README.md).
+- Verified two demo messages, a retried delivery, local Python source playback and the immersive toggle in a native Metal window. The Mail action was compiled and its sender exercised with a test ID. Seven Rust tests and 511 Python tests passed.
+
 ## 0.15.0 — 2026-12-10
 
 - Added a standalone [Plasma Reactor design experiment](experiments/plasma-reactor/README.md) in Rust. WGSL shaders simulate 8,192 orbiting particles, accumulate fading trails, and shade the plasma surface. Space sends an impulse through the field.

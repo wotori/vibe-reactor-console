@@ -2,7 +2,7 @@
 
 [English](README.md) · Русский
 
-Нативный [Plasma Reactor на Rust и WGSL](experiments/plasma-reactor/README.md) запускается из корня проекта командой `cargo run --locked -p plasma-reactor`. [Посмотреть в движении](docs/screenshots/plasma-reactor-native.mp4)
+Нативный [Plasma Reactor на Rust и WGSL](experiments/plasma-reactor/README.md) печатает код слева и превращает рабочие сообщения в спутники справа. Запуск с локальным API из корня проекта — `cargo run --locked -p plasma-reactor -- --listen 8765`. Параметр `--source devos/bindings.py` выбирает файл для показа. [Посмотреть появление спутников](docs/screenshots/plasma-workspace.mp4)
 
 Консольная рабочая станция для фана и работы: **восемь экранов**, три игры, 13 ASCII-визуалов,
 настоящие исходники Ekza, два независимых терминала, живые сигналы и конечные

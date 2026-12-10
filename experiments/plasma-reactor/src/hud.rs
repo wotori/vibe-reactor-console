@@ -1,0 +1,573 @@
+//! The source panel and labels share a single instanced draw, after the reactor.
+const ATLAS_W: u32 = 512;
+const ATLAS_H: u32 = 572;
+// JetBrains Mono v2.304, rasterized at 32 px. See assets/JetBrainsMono-OFL.txt.
+const ATLAS: &[u8; (ATLAS_W * ATLAS_H) as usize] = include_bytes!("../assets/hud-mono.r8");
+const ADVANCE: f32 = 19.0 / 32.0;
+type Color = [f32; 4];
+const BACKGROUND: Color = [0.004, 0.008, 0.012, 1.0];
+const LINE: Color = [0.021, 0.050, 0.054, 1.0];
+const TEXT: Color = [0.66, 0.78, 0.78, 1.0];
+const MUTED: Color = [0.22, 0.34, 0.36, 1.0];
+const FAINT: Color = [0.105, 0.185, 0.19, 1.0];
+const MINT: Color = [0.20, 0.82, 0.66, 1.0];
+const AMBER: Color = [0.99, 0.56, 0.25, 1.0];
+const BLUE: Color = [0.34, 0.61, 0.78, 1.0];
+
+pub struct HudInfo<'a> {
+    pub active: usize,
+    pub latest: Option<&'a str>,
+    pub api: &'a str,
+    pub demo: bool,
+}
+
+/// Physical surface pixels. A portrait or narrow window stacks the instruments.
+pub fn scene_rect(size: [u32; 2], scale: f32) -> [u32; 4] {
+    let [w, h] = size.map(|v| v.max(1));
+    let scale = scale.max(0.5);
+    if w as f32 >= 700.0 * scale {
+        let split = ((w as f32 * 0.37).clamp(290.0 * scale, 510.0 * scale)).round() as u32;
+        [split, 0, (w - split).max(1), h]
+    } else {
+        [0, 0, w, ((h as f32 * 0.45).round() as u32).max(1)]
+    }
+}
+
+struct CodeLine {
+    number: usize,
+    chars: Vec<(char, Color)>,
+    end: usize,
+}
+
+struct Source {
+    name: String,
+    lines: Vec<CodeLine>,
+    local: bool,
+}
+
+impl Source {
+    fn from_lines<'a>(
+        name: &str,
+        lines: impl Iterator<Item = (usize, &'a str)>,
+        local: bool,
+    ) -> Self {
+        let mut end = 0;
+        let lines = lines
+            .map(|(number, line)| {
+                let chars = highlight(line);
+                end += chars.len() + 4;
+                CodeLine {
+                    number: number + 1,
+                    chars,
+                    end,
+                }
+            })
+            .collect();
+        Self {
+            name: name.to_owned(),
+            lines,
+            local,
+        }
+    }
+
+    fn excerpt(name: &str, text: &str, anchor: &str) -> Self {
+        let start = text
+            .lines()
+            .position(|line| line.starts_with(anchor))
+            .unwrap_or(0);
+        Self::from_lines(name, text.lines().enumerate().skip(start).take(30), false)
+    }
+
+    fn length(&self) -> usize {
+        self.lines.last().map_or(0, |line| line.end)
+    }
+}
+
+fn highlight(line: &str) -> Vec<(char, Color)> {
+    let mut result = Vec::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '#' || (c == '/' && chars.peek() == Some(&'/')) {
+            result.push((c, MUTED));
+            result.extend(chars.map(|v| (v, MUTED)));
+            break;
+        }
+        if c == '"' || c == '\'' {
+            result.push((c, AMBER));
+            let mut escaped = false;
+            for v in chars.by_ref() {
+                result.push((v, AMBER));
+                if v == c && !escaped {
+                    break;
+                }
+                escaped = v == '\\' && !escaped;
+            }
+        } else if c.is_alphanumeric() || c == '_' {
+            let mut word = c.to_string();
+            while let Some(&v) = chars.peek() {
+                if !(v.is_alphanumeric() || v == '_') {
+                    break;
+                }
+                word.push(v);
+                chars.next();
+            }
+            let color =
+                match word.as_str() {
+                    "fn" | "let" | "var" | "if" | "else" | "return" | "struct" | "const"
+                    | "pub" | "impl" | "for" | "in" | "while" | "match" | "use" | "def"
+                    | "import" | "from" => MINT,
+                    "f32" | "u32" | "vec2" | "vec3" | "vec4" | "bool" | "Self" | "true"
+                    | "false" => BLUE,
+                    _ if c.is_ascii_digit() => AMBER,
+                    _ => TEXT,
+                };
+            result.extend(word.chars().map(|v| (v, color)));
+        } else if c == '\t' {
+            result.extend(std::iter::repeat_n((' ', TEXT), 4 - result.len() % 4));
+        } else if !c.is_control() {
+            result.push((c, TEXT));
+        }
+    }
+    result
+}
+
+fn glyph_slot(c: char) -> usize {
+    match c {
+        ' '..='~' => c as usize - 32,
+        '\u{400}'..='\u{45f}' => 95 + c as usize - 0x400,
+        '…' => 191,
+        '•' => 192,
+        '·' => 193,
+        '—' | '–' => 194,
+        _ => '?' as usize - 32,
+    }
+}
+
+type Instance = [f32; 12];
+
+struct Paint<'a> {
+    size: [f32; 2],
+    output: &'a mut Vec<Instance>,
+}
+
+impl Paint<'_> {
+    fn quad(&mut self, rect: [f32; 4], uv: [f32; 4], color: Color) {
+        let [w, h] = self.size;
+        let [x, y, dx, dy] = rect;
+        self.output.push([
+            x / w,
+            y / h,
+            dx / w,
+            dy / h,
+            uv[0],
+            uv[1],
+            uv[2],
+            uv[3],
+            color[0],
+            color[1],
+            color[2],
+            color[3],
+        ]);
+    }
+
+    fn solid(&mut self, rect: [f32; 4], color: Color) {
+        self.quad(
+            rect,
+            [
+                1.0 - 2.0 / ATLAS_W as f32,
+                1.0 - 2.0 / ATLAS_H as f32,
+                0.0,
+                0.0,
+            ],
+            color,
+        );
+    }
+
+    fn glyph(&mut self, x: f32, y: f32, size: f32, c: char, color: Color) {
+        if c.is_whitespace() {
+            return;
+        }
+        let slot = glyph_slot(c);
+        let uv = [
+            (slot % 16) as f32 / 16.0,
+            (slot / 16 * 44) as f32 / ATLAS_H as f32,
+            1.0 / 16.0,
+            44.0 / ATLAS_H as f32,
+        ];
+        self.quad(
+            [
+                x - size * 5.0 / 32.0,
+                y - size * 6.0 / 32.0,
+                size,
+                size * 44.0 / 32.0,
+            ],
+            uv,
+            color,
+        );
+    }
+
+    fn text(&mut self, x: f32, y: f32, size: f32, text: &str, color: Color, width: f32) {
+        let cols = (width / (size * ADVANCE)).floor().max(0.0) as usize;
+        let mut iter = text.chars().peekable();
+        for i in 0..cols {
+            let Some(mut ch) = iter.next() else { break };
+            if i + 1 == cols && iter.peek().is_some() {
+                ch = '…';
+            }
+            self.glyph(x + i as f32 * size * ADVANCE, y, size, ch, color);
+        }
+    }
+
+    fn panel(&mut self, scene: [f32; 4], sources: &[Source], time: f32, info: &HudInfo<'_>) {
+        let [sx, sy, sw, sh] = scene;
+        let [w, h] = self.size;
+        let (top, pw, ph) = if sx > 0.0 {
+            (0.0, sx, h)
+        } else {
+            (sh, w, h - sh)
+        };
+        let pad = if pw < 300.0 || ph < 280.0 { 14.0 } else { 23.0 };
+        let inner = (pw - pad * 2.0).max(0.0);
+        self.solid([0.0, top, pw, ph], BACKGROUND);
+        if sx > 0.0 {
+            self.solid([sx - 1.0, 0.0, 1.0, h], LINE);
+        } else {
+            self.solid([0.0, top, w, 1.0], LINE);
+        }
+
+        if sw > 175.0 && sh > 105.0 {
+            self.text(
+                sx + pad,
+                sy + pad,
+                13.0,
+                "PLASMA REACTOR",
+                TEXT,
+                sw - pad * 2.0,
+            );
+            let unit = if info.active == 1 {
+                "SATELLITE"
+            } else {
+                "SATELLITES"
+            };
+            let orbit = format!("{:02}  {unit}", info.active);
+            self.solid(
+                [sx + pad, sy + sh - pad - 7.0, 5.0, 5.0],
+                if info.active > 0 { AMBER } else { FAINT },
+            );
+            self.text(
+                sx + pad + 13.0,
+                sy + sh - pad - 12.0,
+                11.5,
+                &orbit,
+                TEXT,
+                sw - pad * 2.0 - 13.0,
+            );
+        }
+        if inner < 52.0 || ph < 102.0 {
+            return;
+        }
+
+        let (source, cursor) = select_source(sources, time);
+        self.solid([pad, top + pad + 4.0, 13.0, 2.0], MINT);
+        self.text(
+            pad + 21.0,
+            top + pad,
+            11.0,
+            if source.local {
+                "SOURCE / LOCAL FILE"
+            } else {
+                "SOURCE / BUNDLED"
+            },
+            MINT,
+            inner - 21.0,
+        );
+        self.text(pad, top + pad + 23.0, 17.0, &source.name, TEXT, inner);
+        let header_bottom = top + pad + 53.0;
+        self.solid([pad, header_bottom, inner, 1.0], LINE);
+
+        let footer_h = if ph >= 235.0 { 86.0 } else { 0.0 };
+        let bottom = top + ph - footer_h;
+        if footer_h > 0.0 {
+            self.solid([pad, bottom, inner, 1.0], LINE);
+            self.text(pad, bottom + 13.0, 11.0, "EVENT INPUT", MUTED, inner);
+            self.text(pad, bottom + 31.0, 12.0, info.api, TEXT, inner);
+            let signal = match info.latest {
+                Some(s) => format!("{} / {s}", if info.demo { "DEMO" } else { "LIVE" }),
+                None => "No active messages".to_owned(),
+            };
+            self.text(
+                pad,
+                bottom + 52.0,
+                12.0,
+                &signal,
+                if info.latest.is_some() { AMBER } else { MUTED },
+                inner,
+            );
+        }
+        let body_y = header_bottom + 12.0;
+        let font = if pw < 350.0 { 11.5 } else { 12.5 };
+        let row_height = font + 7.0;
+        let rows = ((bottom - body_y - 4.0) / row_height).floor().max(0.0) as usize;
+        if rows == 0 || source.lines.is_empty() {
+            return;
+        }
+        let current = source
+            .lines
+            .partition_point(|line| line.end <= cursor)
+            .min(source.lines.len() - 1);
+        let first = (current + 1).saturating_sub(rows);
+        let digits = source.lines[current].number.to_string().len().max(2);
+        let code_x = pad + (digits + 2) as f32 * font * ADVANCE;
+        let cols = ((pw - pad - code_x) / (font * ADVANCE)).max(0.0) as usize;
+        for (row, i) in (first..=current).enumerate() {
+            let line = &source.lines[i];
+            let y = body_y + row as f32 * row_height;
+            let start = i.checked_sub(1).map_or(0, |j| source.lines[j].end);
+            let count = (cursor - start).min(line.chars.len());
+            if i == current {
+                self.solid(
+                    [0.0, y - 3.0, pw - 1.0, row_height],
+                    [0.009, 0.023, 0.027, 1.0],
+                );
+                self.solid([0.0, y - 3.0, 2.0, row_height], MINT);
+            }
+            self.text(
+                pad,
+                y,
+                font,
+                &format!("{:>digits$}", line.number),
+                if i == current { MINT } else { FAINT },
+                inner,
+            );
+            for (col, &(ch, color)) in line.chars.iter().take(count.min(cols)).enumerate() {
+                let (ch, color) = if col + 1 == cols && count > cols {
+                    ('…', MUTED)
+                } else {
+                    (ch, color)
+                };
+                self.glyph(code_x + col as f32 * font * ADVANCE, y, font, ch, color);
+            }
+            if i == current && count < cols && (time * 2.0).fract() < 0.7 {
+                self.solid(
+                    [code_x + count as f32 * font * ADVANCE, y, 1.5, font],
+                    AMBER,
+                );
+            }
+        }
+    }
+}
+
+fn select_source(sources: &[Source], time: f32) -> (&Source, usize) {
+    // Leave the finished page visible briefly before moving to the next excerpt.
+    let hold = 130;
+    let total = sources.iter().map(|s| s.length() + hold).sum::<usize>();
+    let lead = if sources[0].local {
+        0
+    } else {
+        sources[0].lines.get(5).map_or(0, |l| l.end)
+    };
+    let mut cursor = ((time.max(0.0) as f64 * 50.0) as usize + lead) % total;
+    for s in sources {
+        if cursor < s.length() + hold {
+            return (s, cursor.min(s.length()));
+        }
+        cursor -= s.length() + hold;
+    }
+    unreachable!("cursor reduced by total source length")
+}
+
+pub struct Hud {
+    sources: Vec<Source>,
+    pipeline: wgpu::RenderPipeline,
+    atlas_group: wgpu::BindGroup,
+    instances: Vec<Instance>,
+    vertices: wgpu::Buffer,
+}
+
+fn vertex_buffer(device: &wgpu::Device, bytes: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("HUD glyph instances"),
+        size: bytes,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+impl Hud {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let size = wgpu::Extent3d {
+            width: ATLAS_W,
+            height: ATLAS_H,
+            depth_or_array_layers: 1,
+        };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("HUD font atlas"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            texture.as_image_copy(),
+            ATLAS,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(ATLAS_W),
+                rows_per_image: Some(ATLAS_H),
+            },
+            size,
+        );
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/hud.wgsl"));
+        let attributes = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("source and signal panel"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_hud"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Instance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &attributes,
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_hud"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let atlas_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("HUD font atlas"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &texture.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&device.create_sampler(
+                        &wgpu::SamplerDescriptor {
+                            mag_filter: wgpu::FilterMode::Linear,
+                            min_filter: wgpu::FilterMode::Linear,
+                            ..Default::default()
+                        },
+                    )),
+                },
+            ],
+        });
+        let sources = vec![
+            Source::excerpt(
+                "particles.wgsl",
+                include_str!("shaders/particles.wgsl"),
+                "fn field_point(",
+            ),
+            Source::excerpt(
+                "scene.wgsl",
+                include_str!("shaders/scene.wgsl"),
+                "fn flame_surface(",
+            ),
+            Source::excerpt(
+                "feedback.wgsl",
+                include_str!("shaders/feedback.wgsl"),
+                "@fragment",
+            ),
+        ];
+        Self {
+            sources,
+            pipeline,
+            atlas_group,
+            instances: Vec::new(),
+            vertices: vertex_buffer(device, 65536),
+        }
+    }
+
+    pub fn set_source(&mut self, name: String, text: String) {
+        self.sources = vec![Source::from_lines(&name, text.lines().enumerate(), true)];
+    }
+
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: [u32; 2],
+        scale: f32,
+        time: f32,
+        info: &HudInfo<'_>,
+    ) {
+        let scale = scale.max(0.5);
+        self.instances.clear();
+        let mut paint = Paint {
+            size: size.map(|v| v.max(1) as f32 / scale),
+            output: &mut self.instances,
+        };
+        paint.panel(
+            scene_rect(size, scale).map(|v| v as f32 / scale),
+            &self.sources,
+            time,
+            info,
+        );
+        let bytes = bytemuck::cast_slice(&self.instances);
+        if bytes.len() as u64 > self.vertices.size() {
+            self.vertices = vertex_buffer(device, bytes.len().next_power_of_two() as u64);
+        }
+        if !bytes.is_empty() {
+            queue.write_buffer(&self.vertices, 0, bytes);
+        }
+    }
+
+    pub fn render<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.atlas_group, &[]);
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.draw(0..6, 0..self.instances.len() as u32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewport_stacks_by_logical_width_and_never_exceeds_the_surface() {
+        assert_eq!(scene_rect([900, 1200], 2.0), [0, 0, 900, 540]);
+        let [x, y, w, h] = scene_rect([2000, 1000], 2.0);
+        assert!(x > 0);
+        assert_eq!([x + w, y + h], [2000, 1000]);
+        assert_eq!(scene_rect([1, 1], 2.0), [0, 0, 1, 1]);
+    }
+
+    #[test]
+    fn source_preserves_unicode_and_physical_line_numbers() {
+        let s = Source::excerpt(
+            "shader",
+            "discard\nfn field() {\n  // Привет\n}",
+            "fn field",
+        );
+        assert_eq!(s.lines[0].number, 2);
+        assert_eq!(
+            s.lines[1].chars.iter().map(|(c, _)| *c).collect::<String>(),
+            "  // Привет"
+        );
+        assert_ne!(glyph_slot('Я'), glyph_slot('?'));
+        let files = [Source::from_lines("empty", "".lines().enumerate(), true)];
+        assert_eq!(select_source(&files, 500.0).1, 0);
+    }
+}

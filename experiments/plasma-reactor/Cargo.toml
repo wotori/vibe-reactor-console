@@ -1,11 +1,13 @@
 [package]
 name = "plasma-reactor"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
 [dependencies]
 bytemuck = "1"
 futures-lite = "2"
+httparse = "1"
+serde_json = "1"
 wgpu = { version = "29.0.4", default-features = false, features = ["std", "metal", "dx12", "vulkan", "wgsl"] }
 winit = "0.30.12"

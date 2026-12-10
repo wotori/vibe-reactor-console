@@ -1,5 +1,6 @@
 use std::{error::Error, sync::Arc};
 
+use crate::hud::{Hud, HudInfo, scene_rect};
 use winit::{dpi::PhysicalSize, window::Window};
 
 const PARTICLES: u32 = 8192;
@@ -27,6 +28,11 @@ pub struct Renderer {
     fade: wgpu::RenderPipeline,
     streaks: wgpu::RenderPipeline,
     scene: wgpu::RenderPipeline,
+    satellite_buffer: wgpu::Buffer,
+    satellite_group: wgpu::BindGroup,
+    pub hud: Hud,
+    show_hud: bool,
+    viewport: [u32; 4],
 }
 
 struct TrailTarget {
@@ -37,14 +43,15 @@ struct TrailTarget {
 impl TrailTarget {
     fn pair(
         device: &wgpu::Device,
-        config: &wgpu::SurfaceConfiguration,
+        viewport: [u32; 4],
         layout: &wgpu::BindGroupLayout,
         sampler: &wgpu::Sampler,
     ) -> [Self; 2] {
-        let scale = (TRAIL_MAX_EDGE as f32 / config.width.max(config.height) as f32).min(1.0);
+        let [_, _, w, h] = viewport;
+        let scale = (TRAIL_MAX_EDGE as f32 / w.max(h).max(1) as f32).min(1.0);
         let size = wgpu::Extent3d {
-            width: (config.width as f32 * scale).round().max(1.0) as u32,
-            height: (config.height as f32 * scale).round().max(1.0) as u32,
+            width: (w as f32 * scale).round().max(1.0) as u32,
+            height: (h as f32 * scale).round().max(1.0) as u32,
             depth_or_array_layers: 1,
         };
         // Newly allocated WebGPU textures read as zero, including after a resize.
@@ -248,7 +255,22 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let history = TrailTarget::pair(&device, &config, &texture_layout, &sampler);
+        let viewport = scene_rect([config.width, config.height], window.scale_factor() as f32);
+        let history = TrailTarget::pair(&device, viewport, &texture_layout, &sampler);
+        let satellite_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("work message orbits"),
+            size: std::mem::size_of::<[[f32; 4]; 8]>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let (satellite_layout, satellite_group) = buffer_binding(
+            &device,
+            &satellite_buffer,
+            wgpu::BufferBindingType::Uniform,
+            wgpu::ShaderStages::FRAGMENT,
+            "work message orbits",
+        );
+        let hud = Hud::new(&device, &queue, config.format);
 
         let shader = |label, source: &'static str| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -300,6 +322,14 @@ impl Renderer {
             cache: None,
         });
         let sample_layout = layout("fullscreen", &[Some(&frame_layout), Some(&texture_layout)]);
+        let scene_layout = layout(
+            "scene with work orbits",
+            &[
+                Some(&frame_layout),
+                Some(&texture_layout),
+                Some(&satellite_layout),
+            ],
+        );
         let draw_layout = layout("particle streaks", &[Some(&frame_layout)]);
         let fade = render_pipeline(
             &device,
@@ -311,7 +341,7 @@ impl Renderer {
         );
         let scene = render_pipeline(
             &device,
-            &sample_layout,
+            &scene_layout,
             &scene_shader,
             ("vs_full", &[]),
             "fs_scene",
@@ -364,7 +394,17 @@ impl Renderer {
             fade,
             streaks,
             scene,
+            satellite_buffer,
+            satellite_group,
+            hud,
+            show_hud: true,
+            viewport,
         })
+    }
+
+    pub fn toggle_hud(&mut self) {
+        self.show_hud = !self.show_hud;
+        self.resize(self.window.inner_size());
     }
 
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
@@ -372,23 +412,35 @@ impl Renderer {
             self.minimized = true;
             return;
         }
-        if !self.minimized && (self.config.width, self.config.height) == (size.width, size.height) {
+        let viewport = if self.show_hud {
+            scene_rect([size.width, size.height], self.window.scale_factor() as f32)
+        } else {
+            [0, 0, size.width, size.height]
+        };
+        if !self.minimized
+            && (self.config.width, self.config.height) == (size.width, size.height)
+            && self.viewport == viewport
+        {
             return;
         }
         self.minimized = false;
+        self.viewport = viewport;
         self.config.width = size.width;
         self.config.height = size.height;
         self.surface.configure(&self.device, &self.config);
-        self.history = TrailTarget::pair(
-            &self.device,
-            &self.config,
-            &self.texture_layout,
-            &self.sampler,
-        );
+        self.history =
+            TrailTarget::pair(&self.device, viewport, &self.texture_layout, &self.sampler);
         self.previous = 0;
     }
 
-    pub fn draw(&mut self, time: f32, dt: f32, impulse: f32) -> Result<(), Box<dyn Error>> {
+    pub fn draw(
+        &mut self,
+        time: f32,
+        dt: f32,
+        impulse: f32,
+        satellites: &[[f32; 4]; 8],
+        info: &HudInfo<'_>,
+    ) -> Result<(), Box<dyn Error>> {
         if self.minimized {
             return Ok(());
         }
@@ -412,10 +464,23 @@ impl Renderer {
             }
         };
 
-        let (width, height) = (self.config.width as f32, self.config.height as f32);
+        let [x, y, w, h] = self.viewport;
+        let (width, height) = (w.max(1) as f32, h.max(1) as f32);
         let uniforms = [width, height, time, dt, impulse, width / height, 0.0, 0.0];
         self.queue
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&uniforms));
+        self.queue
+            .write_buffer(&self.satellite_buffer, 0, bytemuck::cast_slice(satellites));
+        if self.show_hud {
+            self.hud.prepare(
+                &self.device,
+                &self.queue,
+                [self.config.width, self.config.height],
+                self.window.scale_factor() as f32,
+                time,
+                info,
+            );
+        }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut compute = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -446,9 +511,22 @@ impl Renderer {
         {
             let mut pass = color_pass(&mut encoder, "composite plasma surface", &output);
             pass.set_pipeline(&self.scene);
+            pass.set_viewport(x as f32, y as f32, width, height, 0., 1.);
             pass.set_bind_group(0, &self.frame_group, &[]);
             pass.set_bind_group(1, &self.history[next].sample, &[]);
+            pass.set_bind_group(2, &self.satellite_group, &[]);
             pass.draw(0..3, 0..1);
+            if self.show_hud {
+                pass.set_viewport(
+                    0.,
+                    0.,
+                    self.config.width as f32,
+                    self.config.height as f32,
+                    0.,
+                    1.,
+                );
+                self.hud.render(&mut pass);
+            }
         }
         self.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();

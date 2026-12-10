@@ -1,4 +1,8 @@
+mod events;
+mod hud;
+mod options;
 mod renderer;
+mod satellites;
 
 use std::{error::Error, sync::Arc, time::Instant};
 use winit::{
@@ -12,6 +16,11 @@ use winit::{
 
 type AppError = Box<dyn Error>;
 
+struct Inputs {
+    server: Option<events::EventServer>,
+    source: Option<(String, String)>,
+}
+
 struct Reactor {
     window: Arc<Window>,
     renderer: renderer::Renderer,
@@ -19,15 +28,25 @@ struct Reactor {
     time: f32,
     impulse: f32,
     occluded: bool,
+    server: Option<events::EventServer>,
+    api_label: String,
+    satellites: satellites::Satellites,
 }
 
 impl Reactor {
-    fn open(event_loop: &ActiveEventLoop) -> Result<Self, AppError> {
+    fn open(event_loop: &ActiveEventLoop, inputs: Inputs) -> Result<Self, AppError> {
         let attributes = Window::default_attributes()
             .with_title("Plasma Reactor · DEV/OS")
-            .with_inner_size(LogicalSize::new(980.0, 660.0));
+            .with_inner_size(LogicalSize::new(1140.0, 690.0));
         let window = Arc::new(event_loop.create_window(attributes)?);
-        let renderer = futures_lite::future::block_on(renderer::Renderer::new(window.clone()))?;
+        let mut renderer = futures_lite::future::block_on(renderer::Renderer::new(window.clone()))?;
+        if let Some((name, text)) = inputs.source {
+            renderer.hud.set_source(name, text);
+        }
+        let api_label = inputs.server.as_ref().map_or_else(
+            || "OFF".to_owned(),
+            |server| format!("127.0.0.1:{}", server.port()),
+        );
         Ok(Self {
             window,
             renderer,
@@ -35,6 +54,9 @@ impl Reactor {
             time: 0.0,
             impulse: 0.0,
             occluded: false,
+            server: inputs.server,
+            api_label,
+            satellites: Default::default(),
         })
     }
 
@@ -54,7 +76,34 @@ impl Reactor {
         let dt = (now - self.last_frame).as_secs_f32().min(0.05);
         self.last_frame = now;
         self.time += dt;
-        self.renderer.draw(self.time, dt, self.impulse)?;
+        if let Some(server) = &self.server {
+            for event in std::iter::from_fn(|| server.try_recv()).take(64) {
+                self.satellites
+                    .insert(&event.id, &event.source, event.demo, event.received_at);
+                if now
+                    .saturating_duration_since(event.received_at)
+                    .as_secs_f32()
+                    < 1.0
+                {
+                    self.impulse = 1.0;
+                }
+            }
+        }
+        self.satellites.update(now);
+        let latest = self.satellites.latest();
+        let info = hud::HudInfo {
+            active: self.satellites.len(),
+            latest: latest.map(|(source, _)| source),
+            demo: latest.is_some_and(|(_, demo)| demo),
+            api: &self.api_label,
+        };
+        self.renderer.draw(
+            self.time,
+            dt,
+            self.impulse,
+            &self.satellites.positions(now),
+            &info,
+        )?;
         self.impulse *= (-2.2 * dt).exp();
         self.request_frame();
         Ok(())
@@ -65,14 +114,15 @@ impl Reactor {
 struct App {
     reactor: Option<Reactor>,
     error: Option<AppError>,
+    inputs: Option<Inputs>,
 }
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.reactor.is_some() {
+        let Some(inputs) = self.inputs.take() else {
             return;
-        }
-        match Reactor::open(event_loop) {
+        };
+        match Reactor::open(event_loop, inputs) {
             Ok(reactor) => {
                 reactor.request_frame();
                 self.reactor = Some(reactor);
@@ -105,6 +155,10 @@ impl ApplicationHandler for App {
             } => match logical_key {
                 Key::Named(NamedKey::Escape) => event_loop.exit(),
                 Key::Named(NamedKey::Space) => reactor.impulse = 1.0,
+                Key::Named(NamedKey::Tab) => {
+                    reactor.renderer.toggle_hud();
+                    reactor.request_frame();
+                }
                 _ => {}
             },
             WindowEvent::Resized(size) => {
@@ -128,7 +182,25 @@ impl ApplicationHandler for App {
 }
 
 fn main() -> Result<(), AppError> {
-    let mut app = App::default();
+    let Some(options) = options::Options::parse(std::env::args_os().skip(1))? else {
+        return Ok(());
+    };
+    let source = options
+        .source
+        .as_deref()
+        .map(options::load_source)
+        .transpose()?;
+    let server = options.port.map(events::EventServer::start).transpose()?;
+    if let Some(server) = &server {
+        eprintln!(
+            "Listening for work.message events at http://127.0.0.1:{}/v1/events",
+            server.port()
+        );
+    }
+    let mut app = App {
+        inputs: Some(Inputs { source, server }),
+        ..Default::default()
+    };
     EventLoop::new()?.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
