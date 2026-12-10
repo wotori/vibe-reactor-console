@@ -2,7 +2,7 @@
 
 [English](README.md) · Русский
 
-Нативный [Plasma Reactor на Rust и WGSL](experiments/plasma-reactor/README.md) печатает код слева и превращает рабочие сообщения в спутники справа. Запуск с локальным API из корня проекта — `cargo run --locked -p plasma-reactor -- --listen 8765`. Параметр `--source devos/bindings.py` выбирает файл для показа. [Посмотреть появление спутников](docs/screenshots/plasma-workspace.mp4)
+В нативном Plasma Reactor слева печатается код, а справа каждое сообщение подсвечивает светло-жёлтым одну из частиц в потоке. Вокруг неё обращается маленькая искра. Запустить демо из корня проекта можно командой `cargo run --locked -p plasma-reactor -- --mock-events`. Добавьте `--listen 8765` для приёма событий через локальный API или `--source devos/bindings.py` для выбора файла с кодом. [Запись демо](docs/screenshots/plasma-api-tracers.mp4) · [Подключение API и Apple Mail](experiments/plasma-reactor/README.md)
 
 **W** (клавиша **Ц** в русской раскладке) переключает плазму и каркасную сетку. С параметром `--wireframe` реактор открывается сразу в [каркасном режиме](docs/screenshots/plasma-wireframe.png).
 

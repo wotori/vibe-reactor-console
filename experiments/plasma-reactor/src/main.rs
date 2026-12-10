@@ -2,7 +2,7 @@ mod events;
 mod hud;
 mod options;
 mod renderer;
-mod satellites;
+mod signals;
 
 use std::{error::Error, sync::Arc, time::Instant};
 use winit::{
@@ -18,6 +18,7 @@ type AppError = Box<dyn Error>;
 
 struct Inputs {
     wireframe: bool,
+    mock_events: bool,
     server: Option<events::EventServer>,
     source: Option<(String, String)>,
 }
@@ -32,7 +33,8 @@ struct Reactor {
     occluded: bool,
     server: Option<events::EventServer>,
     api_label: String,
-    satellites: satellites::Satellites,
+    signals: signals::EventSignals,
+    mock_clock: Option<signals::DemoClock>,
 }
 
 impl Reactor {
@@ -45,21 +47,25 @@ impl Reactor {
         if let Some((name, text)) = inputs.source {
             renderer.hud.set_source(name, text);
         }
-        let api_label = inputs.server.as_ref().map_or_else(
-            || "OFF".to_owned(),
-            |server| format!("127.0.0.1:{}", server.port()),
-        );
+        let api_label = match (&inputs.server, inputs.mock_events) {
+            (Some(server), true) => format!("127.0.0.1:{} + mock", server.port()),
+            (Some(server), false) => format!("127.0.0.1:{}", server.port()),
+            (None, true) => "Mock generator".to_owned(),
+            (None, false) => "OFF".to_owned(),
+        };
+        let now = Instant::now();
         Ok(Self {
             wireframe: inputs.wireframe,
             window,
             renderer,
-            last_frame: Instant::now(),
+            last_frame: now,
             time: 0.0,
             impulse: 0.0,
             occluded: false,
             server: inputs.server,
             api_label,
-            satellites: Default::default(),
+            signals: Default::default(),
+            mock_clock: inputs.mock_events.then(|| signals::DemoClock::new(now)),
         })
     }
 
@@ -79,35 +85,30 @@ impl Reactor {
         let dt = (now - self.last_frame).as_secs_f32().min(0.05);
         self.last_frame = now;
         self.time += dt;
-        if let Some(server) = &self.server {
-            for event in std::iter::from_fn(|| server.try_recv()).take(64) {
-                self.satellites
-                    .insert(&event.id, &event.source, event.demo, event.received_at);
-                if now
-                    .saturating_duration_since(event.received_at)
-                    .as_secs_f32()
-                    < 1.0
-                {
-                    self.impulse = 1.0;
-                }
+        let mock_event = self.mock_clock.as_mut().and_then(|clock| clock.poll(now));
+        let inbox = std::iter::from_fn(|| self.server.as_ref()?.try_recv()).take(64);
+        for event in inbox.chain(mock_event) {
+            self.signals
+                .insert(&event.id, &event.source, event.demo, event.received_at);
+            if now
+                .saturating_duration_since(event.received_at)
+                .as_secs_f32()
+                < 1.0
+            {
+                self.impulse = 1.0;
             }
         }
-        self.satellites.update(now);
-        let latest = self.satellites.latest();
+        self.signals.update(now);
+        let latest = self.signals.latest();
         let info = hud::HudInfo {
             wireframe: self.wireframe,
-            active: self.satellites.len(),
+            active: self.signals.len(),
             latest: latest.map(|(source, _)| source),
             demo: latest.is_some_and(|(_, demo)| demo),
             api: &self.api_label,
         };
-        self.renderer.draw(
-            self.time,
-            dt,
-            self.impulse,
-            &self.satellites.positions(now),
-            &info,
-        )?;
+        self.renderer
+            .draw(self.time, dt, self.impulse, &self.signals.slots(now), &info)?;
         self.impulse *= (-2.2 * dt).exp();
         self.request_frame();
         Ok(())
@@ -211,6 +212,7 @@ fn main() -> Result<(), AppError> {
             source,
             server,
             wireframe: options.wireframe,
+            mock_events: options.mock_events,
         }),
         ..Default::default()
     };

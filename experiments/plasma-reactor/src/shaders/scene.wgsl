@@ -1,6 +1,5 @@
 @group(1) @binding(0) var particle_trails: texture_2d<f32>;
 @group(1) @binding(1) var trail_sampler: sampler;
-@group(2) @binding(0) var<uniform> satellites: array<vec4<f32>, 8>;
 
 const CORE_RADIUS: f32 = 0.43;
 const CYAN_LIGHT: vec3<f32> = vec3<f32>(0.075, 0.82, 0.76);
@@ -27,39 +26,6 @@ fn star_dust(p: vec2<f32>, pixel: f32) -> f32 {
     let distance_to_star = length(fract(grid) - location) / 20.0;
     return smoothstep(0.67, 1.0, seed) * 0.18
         * exp(-distance_to_star * distance_to_star / (0.00000075 + pixel * pixel * 0.4));
-}
-
-// The packet is a small faceted probe. Its split copper collar passes in
-// front of the lower facets and disappears behind the upper facets.
-fn draw_satellite(background: vec3<f32>, p: vec2<f32>, moon: vec4<f32>, pixel: f32) -> vec3<f32> {
-    let delta = p - moon.xy;
-    let dist_sq = dot(delta, delta);
-    if moon.w <= 0.0 || dist_sq > 0.16 * 0.16 {
-        return background;
-    }
-
-    let visibility = min(1.0, moon.w);
-    let core_mask = select(1.0, smoothstep(CORE_RADIUS - pixel, CORE_RADIUS + pixel, length(p)),
-                           moon.z < 0.0);
-    let strength = visibility * core_mask;
-    let flash = max(0.0, moon.w - 1.0);
-    let body_radius = 0.038 + 0.005 * moon.z;
-    let local = delta / body_radius;
-    let body_dist = max(abs(local.x) * 0.93 + abs(local.y) * 0.50, abs(local.y));
-    let aa = pixel / body_radius;
-    let body = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, body_dist);
-    let facets = select(0.32, 1.35, local.y > -0.47 * local.x);
-    let face = select(facets, 0.67, local.x < -0.22 * local.y);
-    let gold = vec3<f32>(1.42, 0.80, 0.28);
-    let seam = exp(-abs(1.0 - body_dist) * 13.0);
-    let surface = gold * (0.14 + 0.62 * face + 0.54 * seam)
-                  + vec3<f32>(0.50, 0.55, 0.55) * face;
-    let collar = vec2<f32>(local.x * 0.92 - local.y * 0.39, local.y * 0.92 + local.x * 0.39);
-    let ring_dist = abs(length(collar * vec2<f32>(0.54, 2.1)) - 1.0);
-    let ring = exp(-ring_dist / max(0.07, aa)) * select(1.0, 1.0 - body, collar.y > 0.0);
-    let halo = exp(-dot(local, local) * 0.49) * (0.22 + flash * 0.84);
-    let light = mix(background, surface * (1.0 + flash), body * strength);
-    return light + gold * strength * (ring * 1.08 + halo);
 }
 
 // Distance to the projected orbit, divided by the local gradient so its rim
@@ -221,9 +187,6 @@ fn fs_scene(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     }
     let trails = textureSampleLevel(particle_trails, trail_sampler, uv, 0.0).rgb;
     light += trails * select(1.0, 0.23, wireframe);
-    for (var i = 0u; i < 8u; i++) {
-        light = draw_satellite(light, p, satellites[i], pixel);
-    }
     // Exponential exposure rolls off hot particles before the sRGB conversion.
     return vec4<f32>(1.0 - exp(-light * 1.22), 1.0);
 }

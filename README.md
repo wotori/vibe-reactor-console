@@ -40,7 +40,7 @@ python3 dev_console.py --screen arcade
 The reactor is available through **G → PLASMA REACTOR → Enter**.
 Press **Y** to make the visual fullscreen; **Esc** restores the layout.
 
-For the native GPU workspace, run `cargo run --locked -p plasma-reactor -- --listen 8765` from the checkout. It types source code beside the reactor and turns incoming work messages into orbiting satellites. [API and Apple Mail integration](experiments/plasma-reactor/README.md) · [Watch a message arrive](docs/screenshots/plasma-workspace.mp4)
+Try the native GPU workspace with `cargo run --locked -p plasma-reactor -- --mock-events`. As the panel types source code, each demo message lights up a moving particle in pale yellow. A smaller spark circles it as it follows the field. Add `--listen 8765` to receive local API events too. [API and Apple Mail integration](experiments/plasma-reactor/README.md) · [Watch the particle streams](docs/screenshots/plasma-api-tracers.mp4)
 
 For a different mood, open the ASCII anime pianist at full size:
 

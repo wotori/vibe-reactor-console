@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.0 — 2026-12-10
+
+- Work messages now illuminate individual particles in the reactor’s existing streams. Each highlighted tracer leaves a yellow streak and carries a smaller orbiting spark in both plasma and wireframe views.
+- Start the offline demo with `--mock-events` to see a first message after one second and another every four seconds. Add `--listen 8765` to receive external messages alongside the demo. [Native recording](docs/screenshots/plasma-api-tracers.mp4).
+- Verified the offline generator and local HTTP delivery in the native Metal window, including a retried message and a session with both inputs active. All 8 Rust tests and 511 Python tests passed.
+- Cargo checks passed for x86-64 Windows (MSVC) and Linux (GNU). The native recording was captured on macOS.
+
 ## 0.16.1 — 2026-12-10
 
 - Added a [wireframe material](docs/screenshots/plasma-wireframe.png) to the native Plasma Reactor. Press W to change materials in the workspace or immersive view, or pass `--wireframe` at launch.

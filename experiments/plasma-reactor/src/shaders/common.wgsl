@@ -10,6 +10,11 @@ struct Frame {
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 
+struct Particle {
+    position_phase: vec4<f32>,
+    tangent_excursion_heat: vec4<f32>,
+}
+
 // The longest orbit reaches 1.3 field units from the centre.
 fn field_scale() -> f32 {
     return min(1.0, frame.aspect / 1.4);

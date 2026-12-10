@@ -5,7 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "plasma-reactor [--wireframe] [--listen PORT] [--source FILE]\n\
+const USAGE: &str = "plasma-reactor [--wireframe] [--mock-events] [--listen PORT] [--source FILE]\n\
+    --mock-events  Generate a demo API signal every four seconds\n\
     --wireframe    Start with the wireframe material\n\
     --listen PORT  Receive work.message events on 127.0.0.1\n\
     --source FILE  Type this local UTF-8 file in the source panel\n\
@@ -13,6 +14,7 @@ const USAGE: &str = "plasma-reactor [--wireframe] [--listen PORT] [--source FILE
 
 #[derive(Default)]
 pub struct Options {
+    pub mock_events: bool,
     pub wireframe: bool,
     pub port: Option<u16>,
     pub source: Option<PathBuf>,
@@ -27,6 +29,8 @@ impl Options {
                 return Ok(None);
             } else if arg == "--wireframe" {
                 options.wireframe = true;
+            } else if arg == "--mock-events" {
+                options.mock_events = true;
             } else if arg == "--listen" {
                 let value = args.next().ok_or("--listen requires a port")?;
                 options.port = Some(

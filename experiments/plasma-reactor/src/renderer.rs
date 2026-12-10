@@ -1,9 +1,9 @@
 use std::{error::Error, sync::Arc};
 
 use crate::hud::{Hud, HudInfo, scene_rect};
+use crate::signals::{CAPACITY, PARTICLE_COUNT};
 use winit::{dpi::PhysicalSize, window::Window};
 
-const PARTICLES: u32 = 8192;
 const PARTICLE_STRIDE: u64 = 32;
 const TRAIL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const TRAIL_MAX_EDGE: u32 = 1600;
@@ -20,6 +20,7 @@ pub struct Renderer {
     frame_group: wgpu::BindGroup,
     particles: wgpu::Buffer,
     storage_group: wgpu::BindGroup,
+    particle_read_group: wgpu::BindGroup,
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     history: [TrailTarget; 2],
@@ -28,8 +29,10 @@ pub struct Renderer {
     fade: wgpu::RenderPipeline,
     streaks: wgpu::RenderPipeline,
     scene: wgpu::RenderPipeline,
-    satellite_buffer: wgpu::Buffer,
-    satellite_group: wgpu::BindGroup,
+    signal_buffer: wgpu::Buffer,
+    signal_group: wgpu::BindGroup,
+    signal_trail: wgpu::RenderPipeline,
+    signal_head: wgpu::RenderPipeline,
     pub hud: Hud,
     show_hud: bool,
     viewport: [u32; 4],
@@ -217,7 +220,7 @@ impl Renderer {
         );
         let particles = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("particle state"),
-            size: u64::from(PARTICLES) * PARTICLE_STRIDE,
+            size: u64::from(PARTICLE_COUNT) * PARTICLE_STRIDE,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX,
             mapped_at_creation: false,
         });
@@ -227,6 +230,13 @@ impl Renderer {
             wgpu::BufferBindingType::Storage { read_only: false },
             wgpu::ShaderStages::COMPUTE,
             "particle state",
+        );
+        let (particle_read_layout, particle_read_group) = buffer_binding(
+            &device,
+            &particles,
+            wgpu::BufferBindingType::Storage { read_only: true },
+            wgpu::ShaderStages::VERTEX,
+            "signal tracer positions",
         );
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sample linear history"),
@@ -257,18 +267,18 @@ impl Renderer {
         });
         let viewport = scene_rect([config.width, config.height], window.scale_factor() as f32);
         let history = TrailTarget::pair(&device, viewport, &texture_layout, &sampler);
-        let satellite_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("work message orbits"),
-            size: std::mem::size_of::<[[f32; 4]; 8]>() as u64,
+        let signal_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("work signal slots"),
+            size: std::mem::size_of::<[[f32; 4]; CAPACITY]>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let (satellite_layout, satellite_group) = buffer_binding(
+        let (signal_layout, signal_group) = buffer_binding(
             &device,
-            &satellite_buffer,
+            &signal_buffer,
             wgpu::BufferBindingType::Uniform,
-            wgpu::ShaderStages::FRAGMENT,
-            "work message orbits",
+            wgpu::ShaderStages::VERTEX,
+            "work signal slots",
         );
         let hud = Hud::new(&device, &queue, config.format);
 
@@ -302,6 +312,14 @@ impl Renderer {
                 include_str!("shaders/scene.wgsl")
             ),
         );
+        let signal_shader = shader(
+            "work signal tracers",
+            concat!(
+                include_str!("shaders/common.wgsl"),
+                "\n",
+                include_str!("shaders/signal.wgsl")
+            ),
+        );
         let layout = |label, groups: &[Option<&wgpu::BindGroupLayout>]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
@@ -322,12 +340,12 @@ impl Renderer {
             cache: None,
         });
         let sample_layout = layout("fullscreen", &[Some(&frame_layout), Some(&texture_layout)]);
-        let scene_layout = layout(
-            "scene with work orbits",
+        let signal_draw_layout = layout(
+            "work signal tracers",
             &[
                 Some(&frame_layout),
-                Some(&texture_layout),
-                Some(&satellite_layout),
+                Some(&particle_read_layout),
+                Some(&signal_layout),
             ],
         );
         let draw_layout = layout("particle streaks", &[Some(&frame_layout)]);
@@ -341,7 +359,7 @@ impl Renderer {
         );
         let scene = render_pipeline(
             &device,
-            &scene_layout,
+            &sample_layout,
             &scene_shader,
             ("vs_full", &[]),
             "fs_scene",
@@ -374,6 +392,25 @@ impl Renderer {
                 write_mask: wgpu::ColorWrites::ALL,
             },
         );
+        let signal_pipeline = |fragment, format| {
+            render_pipeline(
+                &device,
+                &signal_draw_layout,
+                &signal_shader,
+                ("vs_signal", &[]),
+                fragment,
+                wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState {
+                        color: additive,
+                        alpha: wgpu::BlendComponent::REPLACE,
+                    }),
+                    write_mask: wgpu::ColorWrites::COLOR,
+                },
+            )
+        };
+        let signal_trail = signal_pipeline("fs_signal_trail", TRAIL_FORMAT);
+        let signal_head = signal_pipeline("fs_signal_head", config.format);
         Ok(Self {
             window,
             instance,
@@ -386,6 +423,7 @@ impl Renderer {
             frame_group,
             particles,
             storage_group,
+            particle_read_group,
             texture_layout,
             sampler,
             history,
@@ -394,8 +432,10 @@ impl Renderer {
             fade,
             streaks,
             scene,
-            satellite_buffer,
-            satellite_group,
+            signal_buffer,
+            signal_group,
+            signal_trail,
+            signal_head,
             hud,
             show_hud: true,
             viewport,
@@ -438,7 +478,7 @@ impl Renderer {
         time: f32,
         dt: f32,
         impulse: f32,
-        satellites: &[[f32; 4]; 8],
+        signals: &[[f32; 4]; CAPACITY],
         info: &HudInfo<'_>,
     ) -> Result<(), Box<dyn Error>> {
         if self.minimized {
@@ -480,7 +520,7 @@ impl Renderer {
         self.queue
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&uniforms));
         self.queue
-            .write_buffer(&self.satellite_buffer, 0, bytemuck::cast_slice(satellites));
+            .write_buffer(&self.signal_buffer, 0, bytemuck::cast_slice(signals));
         if self.show_hud {
             self.hud.prepare(
                 &self.device,
@@ -500,7 +540,7 @@ impl Renderer {
             compute.set_pipeline(&self.simulate);
             compute.set_bind_group(0, &self.frame_group, &[]);
             compute.set_bind_group(1, &self.storage_group, &[]);
-            compute.dispatch_workgroups(PARTICLES.div_ceil(64), 1, 1);
+            compute.dispatch_workgroups(PARTICLE_COUNT.div_ceil(64), 1, 1);
         }
         let next = 1 - self.previous;
         {
@@ -515,7 +555,11 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.streaks);
             pass.set_vertex_buffer(0, self.particles.slice(..));
-            pass.draw(0..6, 0..PARTICLES);
+            pass.draw(0..6, 0..PARTICLE_COUNT);
+            pass.set_pipeline(&self.signal_trail);
+            pass.set_bind_group(1, &self.particle_read_group, &[]);
+            pass.set_bind_group(2, &self.signal_group, &[]);
+            pass.draw(0..6, 0..CAPACITY as u32);
         }
         let output = surface_frame.texture.create_view(&Default::default());
         {
@@ -524,8 +568,11 @@ impl Renderer {
             pass.set_viewport(x as f32, y as f32, width, height, 0., 1.);
             pass.set_bind_group(0, &self.frame_group, &[]);
             pass.set_bind_group(1, &self.history[next].sample, &[]);
-            pass.set_bind_group(2, &self.satellite_group, &[]);
             pass.draw(0..3, 0..1);
+            pass.set_pipeline(&self.signal_head);
+            pass.set_bind_group(1, &self.particle_read_group, &[]);
+            pass.set_bind_group(2, &self.signal_group, &[]);
+            pass.draw(0..6, 0..CAPACITY as u32);
             if self.show_hud {
                 pass.set_viewport(
                     0.,

@@ -12,6 +12,7 @@ const MUTED: Color = [0.22, 0.34, 0.36, 1.0];
 const FAINT: Color = [0.105, 0.185, 0.19, 1.0];
 const MINT: Color = [0.20, 0.82, 0.66, 1.0];
 const AMBER: Color = [0.99, 0.56, 0.25, 1.0];
+const LEMON: Color = [1.0, 0.89, 0.32, 1.0];
 const BLUE: Color = [0.34, 0.61, 0.78, 1.0];
 
 pub struct HudInfo<'a> {
@@ -255,20 +256,20 @@ impl Paint<'_> {
                 self.text(sx + sw - pad - width, sy + pad, 11.5, style, MINT, width);
             }
             let unit = if info.active == 1 {
-                "SATELLITE"
+                "API TRACER"
             } else {
-                "SATELLITES"
+                "API TRACERS"
             };
-            let orbit = format!("{:02}  {unit}", info.active);
+            let count = format!("{:02}  {unit}", info.active);
             self.solid(
                 [sx + pad, sy + sh - pad - 7.0, 5.0, 5.0],
-                if info.active > 0 { AMBER } else { FAINT },
+                if info.active > 0 { LEMON } else { FAINT },
             );
             self.text(
                 sx + pad + 13.0,
                 sy + sh - pad - 12.0,
                 11.5,
-                &orbit,
+                &count,
                 TEXT,
                 sw - pad * 2.0 - 13.0,
             );
@@ -310,7 +311,7 @@ impl Paint<'_> {
                 bottom + 52.0,
                 12.0,
                 &signal,
-                if info.latest.is_some() { AMBER } else { MUTED },
+                if info.latest.is_some() { LEMON } else { MUTED },
                 inner,
             );
         }
@@ -488,6 +489,11 @@ impl Hud {
                 "particles.wgsl",
                 include_str!("shaders/particles.wgsl"),
                 "fn field_point(",
+            ),
+            Source::excerpt(
+                "signal.wgsl",
+                include_str!("shaders/signal.wgsl"),
+                "fn fs_signal_head(",
             ),
             Source::excerpt(
                 "scene.wgsl",

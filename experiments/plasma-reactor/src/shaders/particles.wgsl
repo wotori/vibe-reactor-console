@@ -1,8 +1,3 @@
-struct Particle {
-    position_phase: vec4<f32>,
-    tangent_excursion_heat: vec4<f32>,
-}
-
 @group(1) @binding(0) var<storage, read_write> particles: array<Particle>;
 
 const ORBIT_TAU: f32 = 6.283185307;
