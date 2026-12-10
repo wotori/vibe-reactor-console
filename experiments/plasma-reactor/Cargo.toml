@@ -1,0 +1,11 @@
+[package]
+name = "plasma-reactor"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+bytemuck = "1"
+futures-lite = "2"
+wgpu = { version = "29.0.4", default-features = false, features = ["std", "metal", "dx12", "vulkan", "wgsl"] }
+winit = "0.30.12"

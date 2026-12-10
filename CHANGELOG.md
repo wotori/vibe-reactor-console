@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.0 — 2026-12-10
+
+- Added a standalone [Plasma Reactor design experiment](experiments/plasma-reactor/README.md) in Rust. WGSL shaders simulate 8,192 orbiting particles, accumulate fading trails, and shade the plasma surface. Space sends an impulse through the field.
+- Launch the native window with `cargo run --locked -p plasma-reactor` from the checkout. [Capture from macOS](docs/screenshots/plasma-reactor-native.mp4).
+- Verified on Apple Silicon with Metal, including the impulse, portrait resize and exit. Rust formatting, Clippy and all 511 Python tests passed.
+
 ## 0.14.0 — 2026-11-05
 
 - Added the Anime Pianist visual: a large procedural ASCII portrait of an anime girl at a piano. Hair, face, dress, sleeves and hands are drawn from scalable art-unit geometry, so the portrait fills a 48×16 terminal or a 240×60 one, with a piano keyboard across the whole width.

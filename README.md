@@ -40,6 +40,8 @@ python3 dev_console.py --screen arcade
 The reactor is available through **G → PLASMA REACTOR → Enter**.
 Press **Y** to make the visual fullscreen; **Esc** restores the layout.
 
+For the standalone GPU experiment, run `cargo run --locked -p plasma-reactor` from the checkout. [Native Plasma Reactor](experiments/plasma-reactor/README.md) · [Six-second capture](docs/screenshots/plasma-reactor-native.mp4)
+
 For a different mood, open the ASCII anime pianist at full size:
 
 ```bash
