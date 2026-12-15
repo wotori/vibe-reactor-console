@@ -637,6 +637,29 @@ test('ordinary file tasks can choose safe buttons and resample pages but offline
   s.offline=true
   assert.ok(!choicesFor(s).includes('wait')&&!choicesFor(s).includes('click'))
 })
+test('missing attachments retire stale buttons and preserve the failure while alternatives remain selectable',async()=>{
+  const s=listState(), urls=[sampleURL]
+  const m=listModel('download','open','attachment')
+  const b={
+    open:async url=>({...page,url,buttons:[{index:0,name:'Save Game'}]}),
+    download:async()=>{throw Error('file_missing')}
+  }
+  for(let i=0;i<3;i++)await listStep(s,urls,m,b)
+  const alternatives={structured:async(_prompt,_input,fields)=>{
+    assert.ok(fields.action.includes('follow:1'))
+    for(const id of ['attachment','click:1','wait','wait_long'])assert.ok(!fields.action.includes(id))
+    return {action:'follow:1'}
+  }}
+  await listStep(s,urls,alternatives,{open:async()=>{throw Error('navigation')}})
+  assert.equal(s.toolError,'navigation')
+  await listStep(s,urls,listModel('defer'),b)
+  assert.equal(s.queue.failures[sampleURL],'file_missing')
+  assert.equal(await listStep(s,urls,m,b),'incomplete')
+  resumeList(s,urls)
+  await listStep(s,urls,listModel('open'),b)
+  await listStep(s,urls,listModel('attachment'),b)
+  assert.equal(s.toolError,'file_missing')
+})
 test('a successful method is a same-origin hint only and never replays an old URL',async()=>{
   const s=listState(),urls=[listURL,listURL+'-2',sampleURL]
   const m=listModel('download','download','accept')

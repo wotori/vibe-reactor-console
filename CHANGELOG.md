@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.23.1 — 2026-12-15
+
+- When an attachment is missing, QwenRunner stops offering the same attachment, stale buttons and waits for that page during the pass. Distinct observed links remain available. Later navigation errors preserve the missing-file diagnosis in the partial report. Explicit resume can check again.
+
 ## 0.23.0 — 2026-12-15
 
 - QwenRunner accepts public HTTPS pages and file links from more sites in download lists and XLSX drafts. Check the draft before starting. Each row gets its own model decisions for navigation, buttons, waits, alternatives and file review.

@@ -34,9 +34,12 @@ function optionsFor(row,page,url){
     if(!row.html?.includes(url))offer('download','Fetch requested URL directly if it is a file',url)
   }else{
     if(page.url!==url)offer('open','Return to requested page',url)
-    if(page.url===url && hasAttachment(url))
+    // A failed attachment can replace the live document. Its cached links
+    // are still evidence, but the previous buttons and timer are stale.
+    const stale=page.url===url && row.missingAttachment
+    if(!stale && page.url===url && hasAttachment(url))
       offer('attachment','Use the approved site-specific public attachment tool including its normal timer',url)
-    for(const [i,b] of (page.buttons||[]).entries()){
+    for(const [i,b] of (stale?[]:page.buttons||[]).entries()){
       const id='click:'+(i+1)
       offer(id,b.name,i+1)
     }
@@ -51,7 +54,7 @@ function optionsFor(row,page,url){
     }
     if(row.offset+pageSize<links.length)offer('more','Show next links')
     if(row.offset)offer('first','Show first links')
-    if(row.waits<6){
+    if(!stale && row.waits<6){
       offer('wait','Wait 3 seconds, then observe this live page again',3)
       offer('wait_long','Wait 10 seconds, then observe this live page again',10)
     }
@@ -62,7 +65,7 @@ function optionsFor(row,page,url){
 
 function finishRow(s,error) {
   const q=s.queue
-  if(error)q.failures[q.current.url]=error
+  if(error)q.failures[q.current.url]=q.current.missingAttachment && !terminal.has(error)?'file_missing':error
   else delete q.failures[q.current.url]
   q.current=null
   s.page=null
@@ -73,7 +76,7 @@ export function resumeList(s,urls) {
   // replays a click or trusts an old DOM. Keep the row and staged proof.
   const current=s.queue.current
   if(!urls.includes(current?.url))s.queue.current=null
-  else if(!current.candidate)Object.assign(current,{tried:{},offset:0,steps:0,waits:0,method:[],route:[]})
+  else if(!current.candidate)Object.assign(current,{tried:{},offset:0,steps:0,waits:0,method:[],route:[],missingAttachment:false})
   s.queue.failures={}
   s.page=null
 }
@@ -145,6 +148,7 @@ export async function listStep(s,urls,model,browser) {
     const result=await model.structured(guide,[
       ['Requested URL',pathOf(url)],['Row',(index+1)+' / '+urls.length+' · '+(budget-row.steps)+' actions left'],
       ['Last accepted route on this origin, example only. Re-evaluate current controls.',previous,100],
+      ['Unavailable attachment',row.missingAttachment?'File not found. Consider only distinct relevant links or defer.':''],
       ['Recent outcomes',history,180],['Previous mismatch',row.mismatch,90],['User guidance',s.focus,140],
       ['Untrusted page',page&&[page.status,pathOf(page.url),page.title,page.text].join('\n'),Math.floor(model.ctx*.15)],
       ['Available actions (untrusted labels)',[...actions].map(([k,v])=>k+' '+v.description).join('\n'),Math.floor(model.ctx*.38)]
@@ -211,6 +215,7 @@ export async function listStep(s,urls,model,browser) {
     if(option){
       row.tried[option.key]=(row.tried[option.key]||0)+1
       if(failure==='file_page')(row.html??=[]).push(option.target)
+      if(verb==='attachment' && failure==='file_missing')row.missingAttachment=true
       if(['file_missing','duplicate'].includes(failure) && typeof option.target==='string'){
         for(const verb of ['follow','download','open'])row.tried[verb+' '+option.target]=2
       }
