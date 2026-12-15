@@ -21,7 +21,7 @@ from .binding_replay import ReplayBindings
 from .bindings import BindingConfig, BINDING_BY_ID
 
 
-LIVE_ACTIONS = frozenset(("qwen-browser", "task", "handoff", "handoff-send", "event", "mission-pause", "mission-validate",
+LIVE_ACTIONS = frozenset(("qwen-hint", "qwen-browser", "task", "handoff", "handoff-send", "event", "mission-pause", "mission-validate",
                           "arena-mode", "data-mode", "record", "terminal-start"))
 
 
@@ -192,7 +192,13 @@ class Runtime:
         if session.screen_id == "replay" and action in LIVE_ACTIONS and not (action == "record" and self.recorder):
             session.status_message = "Replay is read-only; switch screens to control live services."
             return
-        if action == "qwen-browser":
+        if action == "qwen-hint":
+            if self.qwen_feed and session.qwen_visible and not session.stream_view:
+                if self.qwen_feed.snapshot.can_hint:
+                    self.qwen_feed.hint.open()
+                else:
+                    session.status_message = "Hints need an unfinished QwenRunner job on macOS."
+        elif action == "qwen-browser":
             if self.qwen_feed and session.qwen_visible and not session.stream_view:
                 self.qwen_feed.toggle_browser()
         elif action == "terminal-start":

@@ -53,6 +53,22 @@ A temporary connection failure, DNS failure or timeout can trigger up to three
 retries with increasing delays. They belong to the same step. The runner never
 retries an access denial or a failed certificate check automatically.
 
+## Send a suggestion
+
+Use **Идея** (H) in the macOS Rust sidebar for the selected job, or **H** in
+Agent Arena for its attached job. **Qwen-Hint.command** targets the default
+task. For a custom path, run `./tools/qwen-runner/Hint.command /absolute/path/to/request.txt`.
+The private queue accepts up to 16 short suggestions of 600 characters each.
+You can send ideas while paused and resume later. New runs get separate inboxes.
+
+The worker considers suggestions in order between steps, after initial planning
+and any pending safety check. Acknowledgement follows a model decision.
+Accepted suggestions update the working approach and trigger fresh verification.
+They cannot grant permissions, count as evidence or replace the original
+requirements. The private inbox file is removed after the decision is saved.
+The local checkpoint may retain the resulting plan. Avoid sensitive details,
+since public search terms and page requests can reach websites.
+
 ## Read the display
 
 The Arena panel reads the latest status and a bounded journal tail twice per

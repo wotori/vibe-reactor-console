@@ -23,6 +23,9 @@ function run() {
 export async function ask(pending) {
   if(!Object.hasOwn(categories,pending?.kind)) throw Error('decision')
   const child=spawn('/usr/bin/osascript',['-l','JavaScript','-e',dialog],{stdio:['pipe','pipe','ignore']})
+  const closeOnExit=()=>{if(child.exitCode===null) child.kill('SIGTERM')}
+  process.once('exit',closeOnExit)
+  child.once('close',()=>process.off('exit',closeOnExit))
   let answer=''
   child.stdout.setEncoding('utf8')
   child.stdout.on('data',s=>answer+=s)

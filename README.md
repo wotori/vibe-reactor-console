@@ -189,6 +189,10 @@ For the **native GPU window**, open **Qwen-Plasma.command** on macOS or run
 `cargo run --locked -p plasma-reactor -- --qwen`. The reactor follows the local
 worker directly. Each new step lights up a tracer. See [controls and privacy](experiments/plasma-reactor/README.md#watch-qwenrunner).
 
+In the macOS Plasma window click **+ Новый чат** (N) for a new task. The native
+sheet opens separately. Create a draft, select it and press **Старт** to run.
+**Стоп** pauses the current agent and **Идея** (H) offers a private suggestion.
+
 Open **Qwen.command** on macOS or run `python3 dev_console.py --no-config --qwen`
 to attach to QwenRunner in **3 · Agent Arena**. Add a task path after `--qwen`
 to follow another job. The viewer shows the real step, browser activity, file

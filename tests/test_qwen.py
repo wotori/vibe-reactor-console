@@ -218,3 +218,31 @@ class QwenTests(unittest.TestCase):
         with patch("devos.qwen.run_directory", return_value=self.root):
             plasma_pipe("unused", ["toggle\n"], data)
         self.assertEqual(json.loads(data.getvalue())["quality"], "NO SIGNAL")
+
+    def test_hint_is_private_atomic_and_session_scoped(self):
+        from devos.qwen import queue_hint
+        key = 'a' * 32
+        path = self.root / ('hints-' + key)
+        path.mkdir()
+        self.status.write_text(json.dumps(dict(status='running', step=5, inbox=key)))
+        queue_hint(self.root, path, 'Попробуй другой подход')
+        note, = list(path.glob("*.txt"))
+        self.assertEqual(note.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(sample(self.root).hint_status, "1 queued")
+        self.assertNotIn('подход', repr(sample(self.root)))
+        self.status.write_text(json.dumps(dict(status='running', step=6, inbox='b'*32,
+                                                hintDecision='try', hintStep=6)))
+        with self.assertRaises(ValueError):
+            queue_hint(self.root, path, "old")
+        self.assertEqual(sample(self.root).hint_status, "Idea accepted #6")
+
+    def test_handoff_key_scoped_to_live_qwen(self):
+        _, options = self.options("--qwen")
+        session = Session(**options)
+        session.qwen = sample(self.root)
+        session.handle("handoff")
+        self.assertIn("qwen-hint", session.pending_actions)
+        session.pending_actions.clear()
+        session.stream_view = True
+        session.handle("handoff")
+        self.assertNotIn("qwen-hint", session.pending_actions)

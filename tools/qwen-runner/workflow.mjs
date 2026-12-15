@@ -1,3 +1,4 @@
+import {considerHint} from './hints.mjs'
 import {manifest} from './files.mjs'
 import {advance,digest} from './engine.mjs'
 import {recordPage,matches,snippets,normal} from './evidence.mjs'
@@ -186,11 +187,15 @@ async function confirm(s,parts,m) {
   return 'completed'
 }
 
-export async function workflow(s,parts,model,browser) {
+export async function workflow(s,parts,model,browser,hint) {
   prepare(s)
   s.toolError=null
   if(s.plans.length<parts.length) return plan(s,parts,model)
   if(s.requireFiles&&!s.downloadPlan) return filePlan(s,parts,model)
+  if(hint && !s.candidate && !s.pending) {
+    if(browser.report) {browser.activity='hint';browser.report('running')}
+    return considerHint(s,parts,model,hint)
+  }
   if(s.review) {
     if(s.requireFiles && (s.files?.length||0)<s.downloadPlan.minimum){
       s.step++

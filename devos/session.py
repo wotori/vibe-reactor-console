@@ -641,8 +641,9 @@ class Session:
             elif action == "escape":
                 self.palette_open = False
             return
-        if action == "accept" and self.qwen_visible and not self.menu_open and not self.stream_view:
-            self.pending_actions.append("qwen-browser")
+        if action in ("accept", "handoff") and self.qwen_visible and not self.menu_open:
+            if not self.stream_view:
+                self.pending_actions.append("qwen-hint" if action == "handoff" else "qwen-browser")
             return
         if action == "terminal-right":
             self.exit_fullscreen()

@@ -35,6 +35,8 @@ def _metrics(canvas, rect, snap, current, compact):
     if snap.state == "completed":
         tone = "accent"
     p.put(0, 0, "#{}  {}  /  {}".format(_num(snap.step), state.upper(), age), tone, True)
+    if snap.hint_status and p.height > 2:
+        p.put(2, 0, snap.hint_status, "accent", True)
     if not current:
         p.put(2, 0, "Waiting for QwenRunner telemetry", "accent")
         p.put(3, 0, "Start the runner with the same task path.", "muted")
@@ -117,12 +119,13 @@ def draw(renderer, session, rows, cols):
     if session.stream_view:
         canvas.panel(Rect(3, 1, h, w), "QWEN / STREAM VIEW").put(1, 0, "Agent activity hidden", "muted")
         return
-    hint = "Enter: toggle browser   O: focus   Z: zoom   F3: terminals   Q: exit viewer"
+    idea = "H: idea   " if snap.can_hint else ""
+    hint = idea + "Enter: toggle browser   O: focus   Z: zoom   F3: terminals   Q: exit viewer"
     if cols >= 100 and not session.status_message:
         canvas.put(2, 2, hint, "muted", limit=cols - 4)
     if cols < 100:
         canvas.put(2, 2, " " * (cols - 4), "muted")
-        canvas.put(2, 2, "Enter browser   O focus   Z zoom   Q exit", "muted")
+        canvas.put(2, 2, idea + "Enter browser   O focus   Z zoom   Q exit", "muted", limit=cols-4)
     current = snap.events[-1] if snap.events else None
     focus = session.focused_panel
     if session.zoomed:

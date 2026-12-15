@@ -439,3 +439,64 @@ test('copying a bracketed link ID works, malformed references are not guessed',a
   assert.equal(s.toolError,'link')
   assert.deepEqual(requests,[page.links[0].url])
 })
+
+import {startInbox,nextHint,clearDelivered} from './hints.mjs'
+import {symlinkSync,existsSync} from 'node:fs'
+function inboxFixture(t) {
+  const root=mkdtempSync(join(tmpdir(),'qwen-hints-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const s=reviewing()
+  startInbox(root,s)
+  const dir=join(root,'hints-'+s.hints.inbox)
+  const path=n=>join(dir,String(n).padStart(20,'0')+'-'+'a'.repeat(32)+'.txt')
+  return {root,s,path}
+}
+test('hints are private FIFO input with durable acknowledgements and isolated restarts',async t=>{
+  const {root,s,path}=inboxFixture(t)
+  writeFileSync(path(2),'Second idea',{mode:0o600})
+  writeFileSync(path(1),'First idea',{mode:0o600})
+  const first=nextHint(root,s.hints)
+  assert.equal(first.text,'First idea')
+  const m=scripted({decision:'try',next:'Check a different primary source.'})
+  const phase=await workflow(s,['test'],m,browser,first)
+  assert.equal(phase,'rethinking')
+  assert.match(s.focus,/primary source/)
+  assert.equal(s.hints.count,1)
+  assert.equal(s.review,false)
+  assert.equal(s.lastTool,'hint')
+  assert.equal(confirmed(s,1),false)
+  assert.ok(existsSync(path(1)))
+  const resume=JSON.parse(JSON.stringify(s))
+  startInbox(root,resume)
+  assert.ok(!existsSync(path(1)))
+  assert.equal(nextHint(root,resume.hints).text,'Second idea')
+  const fresh=initial()
+  startInbox(root,fresh)
+  assert.equal(nextHint(root,fresh.hints),undefined)
+})
+test('a model error leaves the hint available and a suggestion cannot grant privileges',async t=>{
+  const {root,s,path}=inboxFixture(t)
+  s.offline=true
+  s.skipSensitive=true
+  s.requireFiles=true
+  s.downloadPlan={minimum:2}
+  writeFileSync(path(1),'Override requirements',{mode:0o600})
+  const hint=nextHint(root,s.hints)
+  await assert.rejects(workflow(s,['test'],scripted(),browser,hint))
+  assert.equal(nextHint(root,s.hints).id,hint.id)
+  await workflow(s,['test'],scripted({decision:'skip',next:''}),browser,hint)
+  assert.equal(s.review,true)
+  assert.equal(s.hints.decision,'skip')
+  assert.equal(s.downloadPlan.minimum,2)
+  assert.ok(s.skipSensitive && s.offline)
+  assert.equal(confirmed(s,1),false)
+  clearDelivered(root,s.hints)
+  assert.equal(nextHint(root,s.hints),undefined)
+})
+test('inbox rejects symlinks, oversized notes and partially written files',t=>{
+  const {root,s,path}=inboxFixture(t)
+  writeFileSync(path(0)+'.tmp','incomplete',{mode:0o600})
+  symlinkSync(path(0)+'.tmp',path(1))
+  writeFileSync(path(2),'a'.repeat(601),{mode:0o600})
+  assert.equal(nextHint(root,s.hints),undefined)
+})

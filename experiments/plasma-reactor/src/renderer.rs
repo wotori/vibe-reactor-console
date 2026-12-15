@@ -442,6 +442,13 @@ impl Renderer {
         })
     }
 
+    pub fn action(&self, cursor: [f32; 2]) -> Option<&str> {
+        if !self.show_hud {
+            return None;
+        }
+        self.hud.action(cursor)
+    }
+
     pub fn toggle_hud(&mut self) {
         self.show_hud = !self.show_hud;
         self.resize(self.window.inner_size());

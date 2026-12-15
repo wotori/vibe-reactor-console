@@ -1,6 +1,7 @@
 import {download,intact,ensureFolder} from './files.mjs'
 import {show,watch,syncWindow} from './monitor.mjs'
 import {appendFileSync,readFileSync,writeFileSync,renameSync,mkdirSync,unlinkSync,existsSync,statSync,openSync,closeSync} from 'node:fs'
+import {randomBytes} from 'node:crypto'
 import {homedir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {spawnSync} from 'node:child_process'
@@ -10,6 +11,7 @@ import {Reader} from './browser.mjs'
 import {ask} from './dialog.mjs'
 import {migrate,resolveDecision,recover} from './policy.mjs'
 import {initial,digest} from './engine.mjs'
+import {startInbox,nextHint,clearDelivered} from './hints.mjs'
 import {workflow,version,confirmed,receipt} from './workflow.mjs'
 
 process.umask(0o077)
@@ -24,6 +26,8 @@ const partial=join(root,'partial.txt')
 const proof=join(root,'verification.txt')
 const journal=join(root,'progress.jsonl')
 const downloads=join(root,'downloads')
+const control=randomBytes(16).toString('hex')
+const pauseRequest=join(root,'pause-'+control)
 const reader=new Reader(report)
 reader.download=(state,url)=>download(downloads,state,url)
 reader.checkFiles=state=>intact(downloads,state.files)
@@ -33,6 +37,8 @@ const statuses=['starting','planning','verifying','confirming','revising','runni
 function report(name) {
   const publicData={status:statuses.includes(name)?name:'failed',step:s?.step||0}
   if(locked) atomic(status,JSON.stringify({...publicData,
+    control,inbox:s?.hints?.inbox,hintStep:s?.hints?.step,hintDecision:s?.hints?.decision,
+    hintCount:s?.hints?.count,
     target:s?.requireFiles?s.downloadPlan?.minimum:undefined,
     activity:reader.activity||undefined}))
   console.log(JSON.stringify(publicData))
@@ -44,6 +50,7 @@ function atomic(path,text) {
 }
 function checkpoint(name) {
   atomic(state,JSON.stringify({key,s}))
+  if(s.lastTool==='hint') clearDelivered(root,s.hints)
   if(s.workflow===version){
     const row={time:new Date().toISOString(),step:s.step,status:name,action:s.lastTool||'',error:s.toolError||'',
       sources:s.sourceIndex||0,files:s.files?.length||0,criteria:s.plans?.length||0,checks:s.confirmations?.length||0,changes:s.metrics?.changes||0}
@@ -78,10 +85,15 @@ function release(){
   }
 }
 process.on('exit',release)
-for(const sig of ['SIGINT','SIGTERM','SIGHUP']) process.once(sig,()=>{
+let stopping=false
+function pause() {
+  if(stopping) return
+  stopping=true
+  // The last committed step remains resumable even during a pending request.
   if(locked) report('paused')
   process.exit(0)
-})
+}
+for(const sig of ['SIGINT','SIGTERM','SIGHUP']) process.once(sig,pause)
 process.on('uncaughtException',()=>{report('failed');process.exit(1)})
 process.on('unhandledRejection',()=>{report('failed');process.exit(1)})
 async function main() {
@@ -124,6 +136,12 @@ async function main() {
     return
   }
   if(!acquire()) return report('already_running')
+  const pauseTimer=setInterval(()=>{
+    if(!existsSync(pauseRequest)) return
+    try {unlinkSync(pauseRequest)} catch {}
+    pause()
+  },250)
+  pauseTimer.unref()
   let text
   try {
     if(!statSync(file).isFile()) throw Error()
@@ -171,6 +189,7 @@ async function main() {
     s.obstacle=''
   }
   migrate(s)
+  startInbox(root,s)
   if(s.limitation) {
     recover(s,'Reassess this unresolved limitation using a fresh method: '+s.limitation)
     s.limitation=''
@@ -213,7 +232,13 @@ async function main() {
         s.layout=layout
         if(s.part>=parts.length) {s.part=0;s.seen=[0]}
       }
-      phase=await workflow(s,parts,model,reader)
+      const hint=nextHint(root,s.hints)
+      phase=await workflow(s,parts,model,reader,hint)
+      // A suggestion may have arrived during the final model request.
+      if((phase==='completed'||phase==='incomplete') && nextHint(root,s.hints)) {
+        s.limitation=''
+        phase='rethinking'
+      }
       reader.activity=null
       errors=0
     } catch(e) {
@@ -242,8 +267,8 @@ async function main() {
       if(!confirmed(s,parts.length)||!reader.checkFiles(s)) throw Error('unconfirmed')
       atomic(proof,receipt(s))
       atomic(result,s.draft+'\n')
-      const {step,draft,plans,confirmations,verdict,metrics,lastTool,files,sourceIndex,requireFiles,downloadPlan}=s
-      s={step,draft,plans,confirmations,verdict,metrics,lastTool,files,sourceIndex,requireFiles,downloadPlan,workflow:version,finished:true}
+      const {step,draft,plans,confirmations,verdict,metrics,lastTool,files,sourceIndex,requireFiles,downloadPlan,hints}=s
+      s={step,draft,plans,confirmations,verdict,metrics,lastTool,files,sourceIndex,requireFiles,downloadPlan,hints,workflow:version,finished:true}
       checkpoint('completed')
       return
     }

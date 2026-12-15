@@ -1,10 +1,14 @@
-"""Bounded, read-only QwenRunner telemetry. No prompts, pages or checkpoints."""
+"""Bounded QwenRunner telemetry and explicit private controls. No task or checkpoint reads."""
 
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import http.client
 import json
+from itertools import islice
+import re
+import subprocess
+import sys
 import os
 from pathlib import Path
 import stat
@@ -33,7 +37,7 @@ ACTIONS = {
     "files": "Check files", "write": "Write section", "replace": "Revise draft",
     "clear": "Reset draft", "draft": "Read draft", "done": "Submit for review",
     "verify": "Check result", "confirm": "Final check", "revise": "Return to work",
-    "sensitive": "Check permissions",
+    "sensitive": "Check permissions", "hint": "Consider user idea",
 }
 ERRORS = frozenset(("file_size", "file_type", "file_access", "file_connection", "file_page",
                     "file_storage", "file_tls", "file_dns", "file_timeout", "file_missing",
@@ -73,6 +77,8 @@ class Snapshot:
     plasma: str = ""
     target: Optional[int] = None
     activity: str = ""
+    can_hint: bool = False
+    hint_status: str = ""
 
 
 def _count(value):
@@ -121,7 +127,129 @@ def _event(raw):
                 *(_count(row.get(k)) for k in ("sources", "files", "changes", "checks", "criteria")))
 
 
-def sample(folder, now=None):
+def _inbox(folder, status):
+    key = status.get("inbox")
+    if (not isinstance(key, str) or not re.fullmatch("[a-f0-9]{32}", key)
+            or not isinstance(status.get("status"), str) or status.get("status") not in STATES or status.get("status") in ("completed", "input_error", "missing")
+            or folder.is_symlink()):
+        return None
+    path = folder / ("hints-" + key)
+    if not path.is_symlink() and path.is_dir():
+        return path
+    return None
+
+
+def _pending(path):
+    with os.scandir(path) as entries:
+        return sum(1 for entry in islice(entries, 64)
+                   if re.fullmatch(r"[0-9]{20}-[a-f0-9]{32}\.txt", entry.name)
+                   and entry.is_file(follow_symlinks=False))
+
+
+def _hint_status(folder, status):
+    outcome = status.get("hintDecision")
+    step = _count(status.get("hintStep"))
+    last = ""
+    if step is not None and outcome in ("try", "skip"):
+        last = "Idea {} #{}".format("accepted" if outcome == "try" else "skipped", step)
+    path = _inbox(folder, status)
+    if path is None:
+        return False, last
+    try:
+        queued = _pending(path)
+    except OSError:
+        return False, "Inbox unavailable"
+    if queued:
+        return True, "{} queued".format(queued) + ("  /  " + last if last else "")
+    return True, last
+
+
+def queue_hint(folder, expected, text):
+    """Publish one private note atomically. Nothing goes through argv or a shell."""
+    text = text.strip()
+    if not text or len(text) > 600 or "\0" in text:
+        raise ValueError("invalid note")
+    current = _inbox(folder, _object(_read(folder / "status.json", 1024)[0]))
+    if current is None or current != expected or _pending(current) >= 16:
+        raise ValueError("unavailable inbox")
+    name = "{:020d}-{}".format(time.time_ns(), uuid.uuid4().hex)
+    handle = os.open(current, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=handle)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(text.encode("utf-8"))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.rename(name, name + ".txt", src_dir_fd=handle, dst_dir_fd=handle)
+        except Exception:
+            os.unlink(name, dir_fd=handle)
+            raise
+    finally:
+        os.close(handle)
+
+
+_HINT_DIALOG = """
+function run() {
+  const app = Application.currentApplication()
+  app.includeStandardAdditions = true
+  app.activate()
+  try {
+    return app.displayDialog("Предложите другой подход. До 600 знаков. Не вводите секреты или пароли. Агент сможет использовать публичные ключевые слова для поиска.", {
+      withTitle: "Qwen · подсказка агенту", defaultAnswer: "",
+      buttons: ["Отмена", "Отправить"], cancelButton: "Отмена", defaultButton: "Отправить"
+    }).textReturned
+  } catch (e) {
+    if (e.errorNumber === -128) return ""
+    throw e
+  }
+}
+"""
+
+
+def _notice(message):
+    subprocess.run(["/usr/bin/osascript", "-e",
+                    'display dialog "' + message + '" with title "Qwen" buttons {"OK"} default button 1 giving up after 5'],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+def hint_dialog(folder):
+    status = _object(_read(folder / "status.json", 1024)[0])
+    path = _inbox(folder, status)
+    if path is None:
+        _notice("Сначала запустите обновлённый QwenRunner для этой задачи.")
+        return
+    try:
+        response = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", _HINT_DIALOG],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+        note = response.stdout.decode("utf-8").strip()
+        if not note:
+            return
+        if len(note) > 600:
+            _notice("Подсказка не отправлена. Сократите её до 600 знаков.")
+            return
+        queue_hint(folder, path, note)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        _notice("Не удалось отправить подсказку. Проверьте запуск и очередь из 16 сообщений.")
+        return
+    if sample(folder).quality in ("LIVE", "STALE"):
+        _notice("Подсказка в очереди. Qwen рассмотрит её после текущего действия.")
+    else:
+        _notice("Подсказка в очереди. Возобновите задачу в QwenRunner.")
+
+
+class HintDialog:
+    def __init__(self, folder):
+        self.folder = folder
+        self.thread = None
+
+    def open(self):
+        if sys.platform == "darwin" and not (self.thread and self.thread.is_alive()):
+            self.thread = Thread(target=hint_dialog, args=(self.folder,), name="qwen-hint", daemon=True)
+            self.thread.start()
+
+
+def sample(folder, now=None, *, summary=False):
     now = time.time() if now is None else now
     if folder.is_symlink():
         return Snapshot()
@@ -145,6 +273,8 @@ def sample(folder, now=None):
         quality = "OFFLINE"
     else:
         quality = "STALE" if age > 180 else "LIVE"
+    if summary:
+        return Snapshot(state, quality, step, age)
     log = _read(folder / "progress.jsonl", 65536, tail=True)[0]
     events = {}
     for line in log.splitlines()[-96:]:
@@ -154,8 +284,10 @@ def sample(folder, now=None):
     mode = _read(folder / "view.mode", 16)[0].strip()
     action = status.get("activity")
     action = action if isinstance(action, str) and (action in ACTIONS or action == "model") else ""
+    can_hint, hint_status = _hint_status(folder, status)
     return Snapshot(state, quality, step, age, tuple(events.values())[-48:],
-                    {b"show": True, b"hide": False}.get(mode), target=_count(status.get("target")), activity=action)
+                    {b"show": True, b"hide": False}.get(mode), target=_count(status.get("target")), activity=action,
+                    can_hint=can_hint and sys.platform == "darwin", hint_status=hint_status)
 
 
 def read_frame(folder, toggle=False):
@@ -192,6 +324,7 @@ class Feed:
     def __init__(self, folder, plasma=None):
         self.folder, self.plasma = folder, plasma
         self.snapshot = Snapshot()
+        self.hint = HintDialog(folder)
         self._stop, self._toggle = Event(), Event()
         self._thread = Thread(target=self._run, name="qwen-feed", daemon=True)
         self._thread.start()
@@ -232,6 +365,7 @@ def plasma_frame(frame, since, now, previous_step):
     return dict(quality=frame.quality, state=STATES[frame.state], step=frame.step,
                 age=int(frame.age) if frame.age is not None else None,
                 activity="Model inference" if frame.activity == "model" else ACTIONS.get(frame.activity),
+                can_hint=frame.can_hint, hint_status=frame.hint_status,
                 attention=frame.state in ("captcha", "question"),
                 confirmed=frame.state == "completed", visible=frame.visible,
                 target=frame.target, files=latest.files if latest else None,
@@ -242,10 +376,13 @@ def plasma_frame(frame, since, now, previous_step):
 
 def plasma_pipe(task, commands, output):
     folder = run_directory(task)
+    dialog = HintDialog(folder)
     since, last_step = time.time(), -1
     for command in commands:
-        if command not in ("poll\n", "toggle\n"):
+        if command not in ("poll\n", "toggle\n", "hint\n"):
             break
+        if command == "hint\n":
+            dialog.open()
         frame = read_frame(folder, command == "toggle\n")
         now = time.time()
         print(json.dumps(plasma_frame(frame, since, now, last_step)), file=output, flush=True)
@@ -254,5 +391,7 @@ def plasma_pipe(task, commands, output):
 
 
 if __name__ == "__main__":
-    import sys
-    plasma_pipe(sys.argv[1], sys.stdin, sys.stdout)
+    if sys.argv[1:2] == ["--hint"]:
+        hint_dialog(run_directory(sys.argv[2] if len(sys.argv) > 2 else None))
+    elif sys.argv[1:2] != ["--chats"]:
+        plasma_pipe(sys.argv[1], sys.stdin, sys.stdout)

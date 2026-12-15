@@ -76,6 +76,9 @@ const prompt=`function run() {
 }`
 export function showPrompt() {
   const child=spawn('/usr/bin/osascript',['-l','JavaScript','-e',prompt],{stdio:['ignore','pipe','ignore']})
+  const closeOnExit=()=>{if(child.exitCode===null) child.kill('SIGTERM')}
+  process.once('exit',closeOnExit)
+  child.once('close',()=>process.off('exit',closeOnExit))
   let value=''
   const reply=new Promise(resolve=>{
     child.stdout.on('data',x=>value+=x)

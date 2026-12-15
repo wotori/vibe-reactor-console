@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.0 — 2026-12-15
+
+- Plasma Reactor 0.5.0 adds a clickable chat list on macOS. N opens a native task composer. Drafts run only on explicit start. Stop and resume use the selected job’s saved progress. Each chat has separate download, task and result controls.
+- H opens a private idea dialog from Plasma or Agent Arena. The worker considers queued suggestions between steps and reports its decision without publishing their text. The default job also has a Qwen-Hint.command launcher.
+- Verified 526 Python tests, 40 worker tests, 11 Rust tests, Clippy, Windows cross-check and wheel contents. A two-job fixture covered suggestion delivery, pause, isolation and resume. Native window checks ran on macOS Metal.
+
 ## 0.19.1 — 2026-12-15
 
 - QwenRunner retries temporary network failures after 1.5, 6 and 15 seconds. Each attempt checks the destination again. Access denials, invalid certificates and unsupported files stop immediately.

@@ -1,5 +1,5 @@
 //! Local, opt-in telemetry. Reuse the Arena allowlist and PID checks verbatim.
-//! Only the sampler touches disk. It never receives browser or model commands.
+//! The sampler handles local controls. Hint text stays outside the GPU process.
 use serde_json::Value;
 use std::{
     ffi::OsStr,
@@ -12,7 +12,14 @@ use std::{
 
 use crate::signals::EventSignals;
 
+#[cfg(not(target_os = "macos"))]
 const SAMPLER: &str = include_str!("../../../devos/qwen.py");
+#[cfg(target_os = "macos")]
+const SAMPLER: &str = concat!(
+    include_str!("../../../devos/qwen.py"),
+    "\n",
+    include_str!("../../../devos/qwen_chats.py")
+);
 const INTERVAL: Duration = Duration::from_millis(500);
 const TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -20,6 +27,11 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 pub struct Snapshot(Value);
 
 impl Snapshot {
+    #[cfg(test)]
+    pub fn fixture(value: Value) -> Self {
+        Self(value)
+    }
+
     pub fn label(&self, key: &str) -> &str {
         self.0[key].as_str().unwrap_or("")
     }
@@ -36,6 +48,19 @@ impl Snapshot {
         self.0[key]
             .as_u64()
             .map_or_else(|| "--".into(), |v| v.to_string())
+    }
+
+    pub fn chats(&self) -> &[Value] {
+        self.0["chats"].as_array().map_or(&[], Vec::as_slice)
+    }
+
+    pub fn target(&self, verb: &str) -> String {
+        let id = self.label("selected");
+        if id.is_empty() {
+            verb.to_string()
+        } else {
+            format!("{verb}:{id}")
+        }
     }
 
     pub fn rows(&self) -> &[Value] {
@@ -76,7 +101,7 @@ impl Snapshot {
 
 pub struct Feed {
     child: Child,
-    toggle: mpsc::SyncSender<()>,
+    requests: mpsc::SyncSender<String>,
     pending: Arc<Mutex<Option<(Instant, Snapshot)>>>,
     updated: Instant,
     pub frame: Snapshot,
@@ -85,19 +110,26 @@ pub struct Feed {
 impl Feed {
     pub fn start(task: &OsStr) -> io::Result<Self> {
         // Isolated stdlib only. Embedding the sampler keeps the executable relocatable.
-        let mut child = Command::new(if cfg!(windows) { "python" } else { "python3" })
-            .args(["-I", "-B", "-c", SAMPLER])
-            .arg(task)
+        let mut python = Command::new(if cfg!(windows) { "python" } else { "python3" });
+        python.args(["-I", "-B", "-c", SAMPLER]);
+        #[cfg(target_os = "macos")]
+        python.arg("--chats").arg(task).arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/qwen-runner/Start.command"
+        ));
+        #[cfg(not(target_os = "macos"))]
+        python.arg(task);
+        let mut child = python
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
         let mut input = child.stdin.take().unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap());
-        let (toggle, requests) = mpsc::sync_channel(1);
+        let (requests, receiver) = mpsc::sync_channel(4);
         let pending = Arc::new(Mutex::new(None));
         let mailbox = Arc::clone(&pending);
         thread::spawn(move || {
-            let mut command = "poll\n";
+            let mut command = String::from("poll\n");
             loop {
                 let mut line = String::new();
                 if input.write_all(command.as_bytes()).is_err()
@@ -111,25 +143,37 @@ impl Feed {
                 };
                 // Keep only the latest snapshot while the window is occluded.
                 *mailbox.lock().unwrap() = Some((Instant::now(), Snapshot(raw)));
-                command = match requests.recv_timeout(INTERVAL) {
-                    Ok(()) => "toggle\n",
-                    Err(mpsc::RecvTimeoutError::Timeout) => "poll\n",
+                command = match receiver.recv_timeout(INTERVAL) {
+                    Ok(request) => request,
+                    Err(mpsc::RecvTimeoutError::Timeout) => String::from("poll\n"),
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
             }
         });
         Ok(Self {
             child,
-            toggle,
+            requests,
             pending,
             updated: Instant::now(),
             frame: Snapshot::default(),
         })
     }
 
+    pub fn send(&self, action: &str) {
+        if !action.is_empty() {
+            let _ = self.requests.try_send(format!("{action}\n"));
+        }
+    }
+
     pub fn toggle_browser(&self) {
         if self.frame.connected() {
-            let _ = self.toggle.try_send(());
+            self.send(&self.frame.target("toggle"));
+        }
+    }
+
+    pub fn suggest(&self) {
+        if self.frame.flag("can_hint") {
+            self.send(&self.frame.target("hint"));
         }
     }
 
@@ -141,6 +185,9 @@ impl Feed {
             .and_then(|mut slot| slot.take());
         let received = next.is_some();
         if let Some((stamp, frame)) = next {
+            if frame.label("selected") != self.frame.label("selected") {
+                *signals = EventSignals::default();
+            }
             self.updated = stamp;
             self.frame = frame;
         }

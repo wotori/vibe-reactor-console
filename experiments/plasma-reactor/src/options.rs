@@ -6,7 +6,7 @@ use std::{
 };
 
 const USAGE: &str = "plasma-reactor [--wireframe] [--mock-events] [--listen PORT] [--source FILE] [--qwen [TASK]]\n\
-    --qwen [TASK]  Follow QwenRunner privately (default ~/Desktop/task.txt), Enter toggles Chrome\n\
+    --qwen [TASK]  Follow QwenRunner privately (default ~/Desktop/task.txt), H offers an idea on macOS, Enter toggles Chrome\n\
     --mock-events  Generate a demo API signal every four seconds\n\
     --wireframe    Start with the wireframe material\n\
     --listen PORT  Receive work.message events on 127.0.0.1\n\

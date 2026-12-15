@@ -9,10 +9,10 @@ use std::{error::Error, sync::Arc, time::Instant};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{ElementState, KeyEvent, WindowEvent},
+    event::{ElementState, KeyEvent, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{Key, KeyCode, NamedKey, PhysicalKey},
-    window::{Window, WindowId},
+    window::{CursorIcon, Window, WindowId},
 };
 
 type AppError = Box<dyn Error>;
@@ -33,6 +33,7 @@ struct Reactor {
     time: f32,
     impulse: f32,
     occluded: bool,
+    cursor: Option<[f32; 2]>,
     server: Option<events::EventServer>,
     qwen: Option<qwen::Feed>,
     api_label: String,
@@ -48,7 +49,11 @@ impl Reactor {
             } else {
                 "Plasma Reactor · DEV/OS"
             })
-            .with_inner_size(LogicalSize::new(1140.0, 690.0));
+            .with_inner_size(if inputs.qwen.is_some() {
+                LogicalSize::new(1220.0, 760.0)
+            } else {
+                LogicalSize::new(1140.0, 690.0)
+            });
         let window = Arc::new(event_loop.create_window(attributes)?);
         let mut renderer = futures_lite::future::block_on(renderer::Renderer::new(window.clone()))?;
         if let Some((name, text)) = inputs.source {
@@ -69,6 +74,7 @@ impl Reactor {
             time: 0.0,
             impulse: 0.0,
             occluded: false,
+            cursor: None,
             server: inputs.server,
             qwen: inputs.qwen,
             api_label,
@@ -161,6 +167,30 @@ impl ApplicationHandler for App {
             return;
         }
         match event {
+            WindowEvent::CursorMoved { position, .. } if reactor.qwen.is_some() => {
+                let point = position.to_logical::<f32>(reactor.window.scale_factor());
+                let cursor = [point.x, point.y];
+                reactor.cursor = Some(cursor);
+                reactor
+                    .window
+                    .set_cursor(if reactor.renderer.action(cursor).is_some() {
+                        CursorIcon::Pointer
+                    } else {
+                        CursorIcon::Default
+                    });
+            }
+            WindowEvent::CursorLeft { .. } => reactor.cursor = None,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let (Some(cursor), Some(feed)) = (reactor.cursor, &reactor.qwen)
+                    && let Some(action) = reactor.renderer.action(cursor)
+                {
+                    feed.send(action);
+                }
+            }
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput {
                 event:
@@ -173,6 +203,35 @@ impl ApplicationHandler for App {
                     },
                 ..
             } => match logical_key {
+                _ if reactor
+                    .qwen
+                    .as_ref()
+                    .is_some_and(|feed| !feed.frame.chats().is_empty())
+                    && matches!(
+                        physical_key,
+                        PhysicalKey::Code(KeyCode::KeyN | KeyCode::ArrowUp | KeyCode::ArrowDown)
+                    ) =>
+                {
+                    let feed = reactor.qwen.as_ref().unwrap();
+                    if physical_key == PhysicalKey::Code(KeyCode::KeyN) {
+                        feed.send(&feed.frame.target("new"));
+                    } else {
+                        let key = if physical_key == PhysicalKey::Code(KeyCode::ArrowUp) {
+                            "prev"
+                        } else {
+                            "next"
+                        };
+                        let target = feed.frame.label(key);
+                        if !target.is_empty() {
+                            feed.send(&format!("select:{target}"));
+                        }
+                    }
+                }
+                _ if physical_key == PhysicalKey::Code(KeyCode::KeyH) => {
+                    if let Some(feed) = &reactor.qwen {
+                        feed.suggest();
+                    }
+                }
                 _ if physical_key == PhysicalKey::Code(KeyCode::KeyW) => {
                     reactor.wireframe = !reactor.wireframe;
                     reactor.request_frame();

@@ -151,6 +151,7 @@ type Instance = [f32; 12];
 struct Paint<'a> {
     size: [f32; 2],
     output: &'a mut Vec<Instance>,
+    targets: &'a mut Vec<([f32; 4], String)>,
 }
 
 impl Paint<'_> {
@@ -221,6 +222,148 @@ impl Paint<'_> {
         }
     }
 
+    fn button(&mut self, rect: [f32; 4], label: &str, action: String, accent: Color) {
+        let [x, y, w, h] = rect;
+        self.solid(
+            rect,
+            if action.is_empty() {
+                [0.008, 0.016, 0.021, 1.0]
+            } else {
+                LINE
+            },
+        );
+        let font = if w < 72.0 { 11.0 } else { 12.0 };
+        let offset = ((w - label.chars().count() as f32 * font * ADVANCE) / 2.0).max(3.0);
+        self.text(
+            x + offset,
+            y + (h - font) / 2.0,
+            font,
+            label,
+            if action.is_empty() { MUTED } else { accent },
+            w - offset - 2.0,
+        );
+        if !action.is_empty() {
+            self.targets.push((rect, action));
+        }
+    }
+
+    fn chats(&mut self, frame: &crate::qwen::Snapshot, area: [f32; 4]) -> f32 {
+        let [x, y, w, h] = area;
+        if frame.chats().is_empty() || h < 137.0 || w < 218.0 {
+            return 0.0;
+        }
+        let title = format!(
+            "ЧАТЫ  {} / {}",
+            frame.count("position"),
+            frame.count("total")
+        );
+        self.text(x, y + 7.0, 12.0, &title, TEXT, w - 164.0);
+        for (i, (label, key)) in [("<", "prev"), (">", "next")].iter().enumerate() {
+            let id = frame.label(key);
+            self.button(
+                [x + w - 163.0 + i as f32 * 29.0, y, 26.0, 26.0],
+                label,
+                if id.is_empty() {
+                    String::new()
+                } else {
+                    format!("select:{id}")
+                },
+                BLUE,
+            );
+        }
+        self.button(
+            [x + w - 102.0, y, 102.0, 26.0],
+            "+ Новый чат",
+            frame.target("new"),
+            MINT,
+        );
+        let mut top = y + 36.0;
+        let compact = h < 305.0;
+        for item in frame.chats() {
+            let id = item["id"].as_str().unwrap_or("");
+            let selected = frame.label("selected") == id;
+            if compact && !selected {
+                continue;
+            }
+            let rect = [x, top, w, 28.0];
+            if selected {
+                self.solid(rect, [0.012, 0.042, 0.046, 1.0]);
+                self.solid([x, top, 2.0, 28.0], MINT);
+            }
+            let live = item["active"] == true;
+            self.solid(
+                [x + 10.0, top + 12.0, 5.0, 5.0],
+                if live { MINT } else { FAINT },
+            );
+            self.text(
+                x + 23.0,
+                top + 7.0,
+                13.0,
+                item["name"].as_str().unwrap_or(""),
+                if selected { TEXT } else { BLUE },
+                w - 100.0,
+            );
+            self.text(
+                x + w - 70.0,
+                top + 8.0,
+                11.5,
+                item["label"].as_str().unwrap_or(""),
+                if live { MINT } else { MUTED },
+                68.0,
+            );
+            self.targets.push((rect, format!("select:{id}")));
+            top += 30.0;
+        }
+        top += 7.0;
+        let (label, action, color) = if frame.flag("busy") {
+            ("Стоп", frame.target("pause"), AMBER)
+        } else if !frame.label("active").is_empty() {
+            (
+                "К активной",
+                format!("select:{}", frame.label("active")),
+                MINT,
+            )
+        } else if frame.flag("confirmed") {
+            ("Готово", String::new(), MINT)
+        } else if frame.quality() == "NO SIGNAL" {
+            ("Старт", frame.target("start"), MINT)
+        } else {
+            ("Продолжить", frame.target("start"), MINT)
+        };
+        let first = (w * 0.26).max(77.0);
+        self.button([x, top, first, 27.0], label, action, color);
+        let cell = (w - first) / 4.0;
+        for (i, (label, cmd)) in [
+            ("Идея", "hint"),
+            ("Задача", "request"),
+            ("Файлы", "files"),
+            ("Итог", "result"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let enabled = *cmd != "hint" || frame.flag("can_hint");
+            self.button(
+                [x + first + cell * i as f32 + 4.0, top, cell - 4.0, 27.0],
+                label,
+                if enabled {
+                    frame.target(cmd)
+                } else {
+                    String::new()
+                },
+                if *cmd == "hint" { LEMON } else { TEXT },
+            );
+        }
+        top += 39.0;
+        let message = frame.label("message");
+        if !message.is_empty() {
+            self.text(x, top, 12.0, message, AMBER, w);
+            top += 21.0;
+        }
+        self.solid([x, top, w, 1.0], LINE);
+        top - y + 16.0
+    }
+
     fn agent(&mut self, frame: &crate::qwen::Snapshot, area: [f32; 4]) {
         let [x, y, w, h] = area;
         let accent = match frame.quality() {
@@ -233,7 +376,7 @@ impl Paint<'_> {
         self.text(x, y, 12.0, &badge, accent, w);
         let state = frame.label("state");
         let title = match (frame.label("activity"), frame.quality()) {
-            (_, "NO SIGNAL") => "Waiting for QwenRunner",
+            (_, "NO SIGNAL") => "Ожидает запуска",
             (action, "LIVE") if !action.is_empty() && state == "Working" => action,
             _ => state,
         };
@@ -246,7 +389,11 @@ impl Paint<'_> {
                 x,
                 y + 53.0,
                 12.5,
-                "Start or resume the runner to attach.",
+                if !frame.label("active").is_empty() {
+                    "Сначала остановите активную задачу."
+                } else {
+                    "Нажмите Старт для запуска задачи."
+                },
                 TEXT,
                 w,
             );
@@ -303,7 +450,17 @@ impl Paint<'_> {
         } else {
             "[Esc] Close viewer"
         };
-        self.text(x, y + h - 13.0, 12.0, footer, accent, w);
+        let hint = frame.flag("can_hint");
+        let hint_status = frame.label("hint_status");
+        let offset = if hint { 86.0 } else { 0.0 };
+        if hint {
+            self.text(x, y + h - 13.0, 12.0, "[H] Idea", LEMON, w);
+        }
+        self.text(x + offset, y + h - 13.0, 12.0, footer, accent, w - offset);
+        let show_status = h >= 258.0 && !hint_status.is_empty();
+        if show_status {
+            self.text(x, y + h - 36.0, 12.0, hint_status, BLUE, w);
+        }
         if h < 242.0 {
             return;
         }
@@ -325,7 +482,7 @@ impl Paint<'_> {
             );
         }
         let mut top = y + 216.0;
-        let end = y + h - 36.0;
+        let end = y + h - if show_status { 59.0 } else { 36.0 };
         for (i, row) in rows.iter().enumerate() {
             let error = row["error"].as_str().unwrap_or("");
             let height = if error.is_empty() { 24.0 } else { 41.0 };
@@ -430,7 +587,11 @@ impl Paint<'_> {
         }
 
         if let Some(frame) = info.qwen {
-            self.agent(frame, [pad, top + pad, inner, ph - 2.0 * pad]);
+            let height = ph - 2.0 * pad;
+            let used = self.chats(frame, [pad, top + pad, inner, height]);
+            if height - used >= 54.0 {
+                self.agent(frame, [pad, top + pad + used, inner, height - used]);
+            }
             return;
         }
         let (source, cursor) = select_source(sources, time);
@@ -547,6 +708,7 @@ pub struct Hud {
     pipeline: wgpu::RenderPipeline,
     atlas_group: wgpu::BindGroup,
     instances: Vec<Instance>,
+    targets: Vec<([f32; 4], String)>,
     vertices: wgpu::Buffer,
 }
 
@@ -666,8 +828,15 @@ impl Hud {
             pipeline,
             atlas_group,
             instances: Vec::new(),
+            targets: Vec::new(),
             vertices: vertex_buffer(device, 65536),
         }
+    }
+
+    pub fn action(&self, [px, py]: [f32; 2]) -> Option<&str> {
+        self.targets.iter().find_map(|([x, y, w, h], cmd)| {
+            (px >= *x && px < x + w && py >= *y && py < y + h).then_some(cmd.as_str())
+        })
     }
 
     pub fn set_source(&mut self, name: String, text: String) {
@@ -685,9 +854,11 @@ impl Hud {
     ) {
         let scale = scale.max(0.5);
         self.instances.clear();
+        self.targets.clear();
         let mut paint = Paint {
             size: size.map(|v| v.max(1) as f32 / scale),
             output: &mut self.instances,
+            targets: &mut self.targets,
         };
         paint.panel(
             scene_rect(size, scale).map(|v| v as f32 / scale),
@@ -723,6 +894,41 @@ mod tests {
         assert!(x > 0);
         assert_eq!([x + w, y + h], [2000, 1000]);
         assert_eq!(scene_rect([1, 1], 2.0), [0, 0, 1, 1]);
+    }
+
+    #[test]
+    fn chat_buttons_target_only_the_selected_runner() {
+        let mut targets = Vec::new();
+        let mut instances = Vec::new();
+        let mut paint = Paint {
+            size: [1200.0, 760.0],
+            output: &mut instances,
+            targets: &mut targets,
+        };
+        let frame = crate::qwen::Snapshot::fixture(serde_json::json!({
+            "chats":[{"id":"default","name":"Main","active":true},{"id":"other","name":"Other"}],
+            "selected":"default","active":"default","busy":true,"can_hint":true,"next":"other"
+        }));
+        let height = paint.chats(&frame, [23., 23., 405., 710.]);
+        assert!(height > 100. && height < 250.);
+        for op in [
+            "new:default",
+            "pause:default",
+            "hint:default",
+            "select:other",
+            "result:default",
+            "files:default",
+        ] {
+            assert!(targets.iter().any(|(_, v)| v == op));
+        }
+        assert!(
+            !targets
+                .iter()
+                .any(|(_, v)| v.starts_with("start:") || v == "pause:other")
+        );
+        for ([x, y, w, h], _) in targets {
+            assert!(x >= 23. && x + w <= 428. && y >= 23. && y + h <= height + 23.);
+        }
     }
 
     #[test]

@@ -31,6 +31,32 @@ same Python 3.9+ standard library sampler as Agent Arena over a private pipe.
 The Rust executable embeds the sampler and runs it with `python3` (`python` on
 Windows). QwenRunner itself targets macOS.
 
+#### Chats on macOS
+
+The Rust sidebar includes the default job and chats created here. Use the arrow
+buttons or Up and Down to switch. A green dot marks a running job. Selection
+changes what the reactor watches. Switching clears the previous tracers.
+
+- **+ Новый чат** or **N** opens a separate native macOS form. Enter the task in
+  the large field and an optional short title underneath. **Создать чат** saves
+  a draft. If only the lower field is filled, it becomes the private request.
+  The name is visible in the sidebar. No title is derived from the task.
+- **Старт** launches the selected draft. **Стоп** requests a pause from that
+  worker using a per-launch token. **Продолжить** resumes from the last saved
+  step with a fresh browser. An in-flight step may need to run again. If another
+  chat is running, **К активной** returns to it. Pause it before starting another.
+- **Идея** or **H** opens a private suggestion field. The queue count and the
+  last model decision appear under the timeline. Accepted means the model chose
+  to try the idea. Check the next actions to see what happened.
+- **Задача**, **Файлы** and **Итог** open the selected request, download folder
+  and available result in macOS. These actions can reveal private information
+  on your screen. Editing a task changes its identity on the next start.
+
+Each chat is one agent job with its own task, suggestions, history, result
+and files. New requests are private local files in
+`~/Library/Application Support/QwenRunner/chats`. Start and resume require the
+runner in the original build checkout. Rebuild if you move the repository.
+
 The left panel shows the current operation, step, age of the last status, saved
 files and minimum target when known, sources, checked task sections and edits.
 Missing counts appear as `--`. The strip covers up to 48 recent steps, newest
@@ -48,8 +74,8 @@ HTTP events and source files are disabled in this mode.
 The sampler polls twice a second. **LIVE** needs a running process and a fresh
 status. **STALE** indicates more than three minutes without a status update,
 **OFFLINE** means the worker disappeared and **LAST RUN** marks a terminal state.
-**NO SIGNAL** means no usable status. No task text, model replies, page contents,
-URLs, file names or checkpoint data enter the visualization.
+**NO SIGNAL** means no usable status. Only explicit chat titles and technical metadata reach the Rust window.
+Private task text, hints, replies, URLs and checkpoint data stay out of its feed.
 
 ### Work messages
 
