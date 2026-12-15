@@ -38,6 +38,8 @@ function optionsFor(row,page,url){
     // A failed attachment can replace the live document. Its cached links
     // are still evidence, but the previous buttons and timer are stale.
     const stale=page.url===url && row.missingAttachment
+    if(row.interruptedArchive && !row.reopened)
+      offer('reopen','A ZIP transfer broke after bytes arrived. Reopen the requested page for fresh download options. No file will be submitted automatically.',url)
     if(!stale && page.url===url && hasAttachment(url))
       offer('attachment','Use the approved site-specific public attachment tool including its normal timer',url)
     if(!stale && page.url===url && !row.formAttempted){
@@ -53,7 +55,8 @@ function optionsFor(row,page,url){
     // When the page offers an explicit archive, let the model inspect
     // that small set or request the full menu. Avoid drowning the relevant
     // buttons in navigation links and unrelated recommendations.
-    const compact=!stale && page.url===url && page.forms?.length && !row.formAttempted && !row.expanded
+    const compact=!row.expanded && (row.interruptedArchive ||
+      (!stale && page.url===url && page.forms?.length && !row.formAttempted))
     if(compact && links.length)offer('links','Inspect other links on this page')
     const visible=compact?[]:links.slice(row.offset,row.offset+pageSize)
     for(const l of visible){
@@ -86,7 +89,7 @@ export function resumeList(s,urls) {
   // replays a click or trusts an old DOM. Keep the row and staged proof.
   const current=s.queue.current
   if(!urls.includes(current?.url))s.queue.current=null
-  else if(!current.candidate)Object.assign(current,{tried:{},offset:0,steps:0,waits:0,method:[],route:[],missingAttachment:false,formAttempted:false,expanded:false})
+  else if(!current.candidate)Object.assign(current,{tried:{},offset:0,steps:0,waits:0,method:[],route:[],missingAttachment:false,formAttempted:false,expanded:false,interruptedArchive:false,reopened:false})
   s.queue.failures={}
   s.page=null
 }
@@ -169,7 +172,7 @@ export async function listStep(s,urls,model,browser) {
     if(!option)throw Error('invalid')
   }
   const [verb]=action.split(':')
-  s.lastTool=({archive:'attachment',more:'links',first:'links',wait_long:'wait'})[verb]||verb
+  s.lastTool=({archive:'attachment',reopen:'open',more:'links',first:'links',wait_long:'wait'})[verb]||verb
   browser.activity=s.lastTool
   browser.report?.('running')
   s.step++
@@ -214,12 +217,20 @@ export async function listStep(s,urls,model,browser) {
       }
       row.tried[option.key]=2
     }else{
+      if(verb==='reopen'){
+        row.reopened=true
+        row.interruptedArchive=false
+      }
       const interactive=['wait','wait_long','click'].includes(verb)
       if(verb.startsWith('wait'))row.waits++
       const next=interactive?await browser.interact(page,verb==='click'?'click':'wait',option.target):await browser.open(option.target)
       if(!fileURL(next.url))throw Error('protected')
       if([401,403,407,429].includes(next.status))throw Error('file_access')
       if(next.status>=400)throw Error([404,410].includes(next.status)?'file_missing':'navigation')
+      if(verb==='reopen' && next.url===url && next.status===200){
+        row.formAttempted=false
+        row.expanded=false
+      }
       if(verb==='click')row.tried[option.key]=2
       if(!interactive)row.tried[option.key]=(row.tried[option.key]||0)+1
       const label=verb==='click'?option.description:next.title
@@ -236,6 +247,11 @@ export async function listStep(s,urls,model,browser) {
     if(option){
       row.tried[option.key]=(row.tried[option.key]||0)+1
       if(failure==='file_page')(row.html??=[]).push(option.target)
+      if(verb==='archive' && !row.reopened && e.interruptedArchive===true &&
+         ['file_connection','file_timeout'].includes(failure)){
+        row.interruptedArchive=true
+        row.expanded=false
+      }
       if(verb==='attachment' && failure==='file_missing')row.missingAttachment=true
       if(['file_missing','duplicate'].includes(failure) && typeof option.target==='string'){
         for(const verb of ['follow','download','open'])row.tried[verb+' '+option.target]=2

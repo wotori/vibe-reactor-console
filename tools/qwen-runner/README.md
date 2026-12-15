@@ -118,7 +118,10 @@ endpoint. Neither the form body nor that URL is saved in the checkpoint.
 The browser still blocks arbitrary POSTs. The sealed ZIP must have a
 declared size and a valid archive envelope. The limit is 1 GiB per file,
 24 GiB across the job, with a 15-minute timeout. Incomplete one-shot
-transfers do not resume at a byte offset. Reopening a list retries
+transfers do not resume at a byte offset. If the connection breaks after
+bytes arrive, the list agent may reopen the original page once and inspect
+the new buttons before deciding whether to start again. The runner never
+replays the previous submission. Reopening a list retries
 unresolved rows with a fresh page.
 
 A few existing attachment tools for

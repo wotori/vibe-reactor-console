@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.1 — 2026-12-15
+
+- In a download list, if a ZIP form transfer loses its connection after bytes arrive, Qwen can reopen the original page once and choose a newly observed button. No form is resubmitted automatically. A denial, failed certificate check or timeout before data arrives does not offer this recovery.
+
 ## 0.24.0 — 2026-12-15
 
 - QwenRunner can choose a visible ZIP download button on an explicitly requested page in a list or a --require-files task. If the button is disabled the model can wait or inspect other links. It still reviews the staged result for each list entry.

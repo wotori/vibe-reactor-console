@@ -68,14 +68,28 @@ export async function downloadForm(folder,s,url,reader,button,parts=[]){
   const {endpoint,body}=await selectedForm(reader,url,button)
   ensureFolder(folder)
   const signal=AbortSignal.timeout(900000)
-  return streamFormZip(folder,s.files??=[],url,async()=>{
+  let received=false
+  const progress=(pos,total)=>{
+    if(pos>0)received=true
+    reader.transferProgress?.(pos,total)
+  }
+  const transfer=async()=>{
     const headers={Referer:url,Origin:new URL(url).origin,'Content-Type':'application/x-www-form-urlencoded','Content-Length':Buffer.byteLength(body)}
     const response=await pinnedRequest(endpoint,signal,headers,body)
     if(![302,303].includes(response.statusCode))return response
     response.destroy()
     const location=downloadRedirect(endpoint,response.headers.location)
     return pinnedRequest(location,signal,{Referer:url})
-  },reader.transferProgress)
+  }
+  try{
+    return await streamFormZip(folder,s.files??=[],url,transfer,progress)
+  }catch(e){
+    // A timeout before a response is ambiguous. Only offer a fresh page
+    // when a successful binary response actually started delivering bytes.
+    if(received && ['file_connection','file_timeout'].includes(failureCode(e)))
+      throw Object.assign(Error(failureCode(e)),{interruptedArchive:true})
+    throw e
+  }
 }
 const referer={Referer:'https://www.romsgames.net/'}
 async function fetchFile(url,remaining,signal,zip=false,catalog){

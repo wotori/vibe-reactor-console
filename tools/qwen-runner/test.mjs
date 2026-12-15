@@ -974,3 +974,35 @@ test('a bare long public URL is an explicit file target but never a verbatim sea
   await apply(s,step('open',secret),[secret],browser)
   assert.equal(s.page?.url,longURL)
 })
+
+test('one fresh page after a broken ZIP stream still needs a new model selection',async()=>{
+  for(const [error,flag,eligible] of [['file_connection',true,true],['file_timeout',true,true],
+    ['file_connection',false,false],['file_access',true,false],['file_tls',true,false],['file_page',true,false]]){
+    const s=listState(),urls=[listURL]
+    let opens=0,submits=0
+    const b={
+      open:async url=>({...page,url,forms:[{index:0,name:formLabel,key:++opens}]}),
+      downloadForm:async(state,url,button)=>{
+        assert.equal(button.key,opens)
+        submits++
+        throw Object.assign(Error(error),{interruptedArchive:flag})
+      }
+    }
+    const run=a=>listStep(s,urls,listModel(a),b)
+    for(const a of ['download','open','archive:1'])await run(a)
+    assert.equal(submits,1)
+    if(!s.queue.current){
+      assert.ok(!eligible)
+      assert.equal(s.queue.failures[listURL],error)
+      continue
+    }
+    if(eligible){
+      await run('reopen')
+      assert.equal(opens,2)
+      assert.equal(submits,1)
+      await run('archive:1')
+      assert.equal(submits,2)
+    }
+    await assert.rejects(listStep(s,urls,{structured:async()=>({action:'reopen'})},b),/invalid/)
+  }
+})
