@@ -5,7 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "plasma-reactor [--wireframe] [--mock-events] [--listen PORT] [--source FILE]\n\
+const USAGE: &str = "plasma-reactor [--wireframe] [--mock-events] [--listen PORT] [--source FILE] [--qwen [TASK]]\n\
+    --qwen [TASK]  Follow QwenRunner privately (default ~/Desktop/task.txt), Enter toggles Chrome\n\
     --mock-events  Generate a demo API signal every four seconds\n\
     --wireframe    Start with the wireframe material\n\
     --listen PORT  Receive work.message events on 127.0.0.1\n\
@@ -18,10 +19,12 @@ pub struct Options {
     pub wireframe: bool,
     pub port: Option<u16>,
     pub source: Option<PathBuf>,
+    pub qwen: Option<OsString>,
 }
 
 impl Options {
-    pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Self>, String> {
+    pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Option<Self>, String> {
+        let mut args = args.peekable();
         let mut options = Self::default();
         while let Some(arg) = args.next() {
             if arg == "--help" || arg == "-h" {
@@ -29,6 +32,14 @@ impl Options {
                 return Ok(None);
             } else if arg == "--wireframe" {
                 options.wireframe = true;
+            } else if arg == "--qwen" {
+                if options.qwen.is_some() {
+                    return Err("Select only one Qwen task".into());
+                }
+                options.qwen = Some(
+                    args.next_if(|v| !v.to_string_lossy().starts_with('-'))
+                        .unwrap_or_default(),
+                );
             } else if arg == "--mock-events" {
                 options.mock_events = true;
             } else if arg == "--listen" {
@@ -47,6 +58,13 @@ impl Options {
                     arg.to_string_lossy()
                 ));
             }
+        }
+        if options.qwen.is_some()
+            && (options.mock_events || options.port.is_some() || options.source.is_some())
+        {
+            return Err(
+                "--qwen uses an isolated feed. Omit --mock-events, --listen and --source".into(),
+            );
         }
         Ok(Some(options))
     }
@@ -70,4 +88,33 @@ pub fn load_source(path: &Path) -> io::Result<(String, String)> {
         .to_string_lossy()
         .into_owned();
     Ok((name, text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qwen_is_explicit_and_cannot_mix_inputs() {
+        let parse = |args: &str| Options::parse(args.split_whitespace().map(OsString::from));
+        assert!(parse("").unwrap().unwrap().qwen.is_none());
+        let defaults = parse("--qwen --wireframe").unwrap().unwrap();
+        assert!(defaults.wireframe && defaults.qwen.unwrap().is_empty());
+        assert_eq!(
+            parse("--wireframe --qwen file")
+                .unwrap()
+                .unwrap()
+                .qwen
+                .unwrap(),
+            "file"
+        );
+        for flags in [
+            "--qwen --mock-events",
+            "--listen 0 --qwen",
+            "--qwen --source f",
+            "--qwen --qwen",
+        ] {
+            assert!(parse(flags).is_err());
+        }
+    }
 }

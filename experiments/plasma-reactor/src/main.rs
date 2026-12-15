@@ -1,6 +1,7 @@
 mod events;
 mod hud;
 mod options;
+mod qwen;
 mod renderer;
 mod signals;
 
@@ -20,6 +21,7 @@ struct Inputs {
     wireframe: bool,
     mock_events: bool,
     server: Option<events::EventServer>,
+    qwen: Option<qwen::Feed>,
     source: Option<(String, String)>,
 }
 
@@ -32,6 +34,7 @@ struct Reactor {
     impulse: f32,
     occluded: bool,
     server: Option<events::EventServer>,
+    qwen: Option<qwen::Feed>,
     api_label: String,
     signals: signals::EventSignals,
     mock_clock: Option<signals::DemoClock>,
@@ -40,7 +43,11 @@ struct Reactor {
 impl Reactor {
     fn open(event_loop: &ActiveEventLoop, inputs: Inputs) -> Result<Self, AppError> {
         let attributes = Window::default_attributes()
-            .with_title("Plasma Reactor · DEV/OS")
+            .with_title(if inputs.qwen.is_some() {
+                "Qwen · Plasma Reactor · DEV/OS"
+            } else {
+                "Plasma Reactor · DEV/OS"
+            })
             .with_inner_size(LogicalSize::new(1140.0, 690.0));
         let window = Arc::new(event_loop.create_window(attributes)?);
         let mut renderer = futures_lite::future::block_on(renderer::Renderer::new(window.clone()))?;
@@ -63,6 +70,7 @@ impl Reactor {
             impulse: 0.0,
             occluded: false,
             server: inputs.server,
+            qwen: inputs.qwen,
             api_label,
             signals: Default::default(),
             mock_clock: inputs.mock_events.then(|| signals::DemoClock::new(now)),
@@ -98,6 +106,11 @@ impl Reactor {
                 self.impulse = 1.0;
             }
         }
+        if let Some(feed) = &mut self.qwen
+            && feed.update(&mut self.signals, now)
+        {
+            self.impulse = 1.0;
+        }
         self.signals.update(now);
         let latest = self.signals.latest();
         let info = hud::HudInfo {
@@ -106,6 +119,7 @@ impl Reactor {
             latest: latest.map(|(source, _)| source),
             demo: latest.is_some_and(|(_, demo)| demo),
             api: &self.api_label,
+            qwen: self.qwen.as_ref().map(|feed| &feed.frame),
         };
         self.renderer
             .draw(self.time, dt, self.impulse, &self.signals.slots(now), &info)?;
@@ -164,7 +178,12 @@ impl ApplicationHandler for App {
                     reactor.request_frame();
                 }
                 Key::Named(NamedKey::Escape) => event_loop.exit(),
-                Key::Named(NamedKey::Space) => reactor.impulse = 1.0,
+                Key::Named(NamedKey::Space) if reactor.qwen.is_none() => reactor.impulse = 1.0,
+                Key::Named(NamedKey::Enter) => {
+                    if let Some(feed) = &reactor.qwen {
+                        feed.toggle_browser();
+                    }
+                }
                 Key::Named(NamedKey::Tab) => {
                     reactor.renderer.toggle_hud();
                     reactor.request_frame();
@@ -211,6 +230,7 @@ fn main() -> Result<(), AppError> {
         inputs: Some(Inputs {
             source,
             server,
+            qwen: options.qwen.as_deref().map(qwen::Feed::start).transpose()?,
             wireframe: options.wireframe,
             mock_events: options.mock_events,
         }),

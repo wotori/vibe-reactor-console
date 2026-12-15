@@ -10,7 +10,7 @@
 | D01–D03, D05, D07 | Реализованы: JSON/HTTP/FIFO, Site/Body, TTL, bounded Event Director и intensity profiles |
 | D04 | Универсальный endpoint adapter готов; подключение и сверка конкретного сайта требуют выбранного источника и доступа |
 | D06 | JSON BPM/RR bridge готов; BLE/phone integration и проверка требуют конкретного оборудования |
-| QwenRunner | Реализован локальный просмотр шагов в Arena и необязательная передача событий в GPU-визуализацию. Отдельный процесс агента сохраняет контрольные точки. |
+| QwenRunner | Arena и Rust Plasma Reactor подключаются к локальному агенту через `--qwen`. Доступны журнал шагов, счётчики, показ Chrome и индикация ожидания. Данные Qwen не входят в Replay. |
 | A01–A07 | Реализованы через CLI: capability checks, Relay, bounded fix/review, Split candidate, публичные отчёты и Replay Arena |
 
 SDK approval bridge остаётся отдельной будущей интеграцией. CLI capabilities

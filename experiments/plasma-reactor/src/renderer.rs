@@ -515,7 +515,7 @@ impl Renderer {
             impulse,
             width / height,
             wireframe,
-            0.0,
+            info.qwen.map_or(0.0, |frame| frame.ring()),
         ];
         self.queue
             .write_buffer(&self.frame, 0, bytemuck::cast_slice(&uniforms));

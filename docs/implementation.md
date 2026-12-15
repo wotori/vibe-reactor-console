@@ -16,7 +16,7 @@
 | Checks | Явные argv, реальный exit code/revision, ограниченный stdout/stderr, timeout/cancel и просмотр результата |
 | Replay | JSONL/gzip, checkpoints, скорость .25–8×, закладки, seek, clock anchors, аналитический EMA и восстановление Arena; никаких jobs из записи |
 | Privacy | Stream View скрывает личные панели; запись по умолчанию исключает пульс, терминальный текст и полные prompts |
-| QwenRunner | Явное подключение через `--qwen`, счётчики и история в Arena, показ Chrome, необязательные импульсы в локальный Plasma Reactor. Данные Qwen не входят в Replay. |
+| QwenRunner | Arena и Rust Plasma Reactor подключаются к локальному агенту через `--qwen`. Доступны журнал шагов, счётчики, показ Chrome и индикация ожидания. Данные Qwen не входят в Replay. |
 | Arena | Demo, Watch, ручной редактируемый Relay и конечный Mission; отдельные session ID, рабочие папки, лимиты, cancellation и no-progress |
 | Artifacts | Реальные патчи/хеши, инспектор и экспорт публичного отчёта JSON/Markdown с check evidence; отдельный кандидат Split с конфликтными артефактами |
 

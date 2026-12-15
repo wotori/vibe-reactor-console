@@ -187,6 +187,14 @@ fn fs_scene(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     }
     let trails = textureSampleLevel(particle_trails, trail_sampler, uv, 0.0).rgb;
     light += trails * select(1.0, 0.23, wireframe);
+    // A steady confirmation halo or a breathing ring for manual input.
+    if frame.agent_ring != 0.0 {
+        let waiting = frame.agent_ring < 0.0;
+        let tint = select(vec3<f32>(0.11, 0.97, 0.59), vec3<f32>(1.0, 0.42, 0.06), waiting);
+        let breath = select(0.0, 0.5 + 0.5 * sin(2.6 * t), waiting);
+        let distance = abs(from_limb - 0.047 - 0.019 * breath);
+        light += tint * (1.25 * exp(-distance / max(pixel, 0.002)) + 0.23 * exp(-distance * 47.0));
+    }
     // Exponential exposure rolls off hot particles before the sRGB conversion.
     return vec4<f32>(1.0 - exp(-light * 1.22), 1.0);
 }

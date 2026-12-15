@@ -9,6 +9,10 @@ python3 dev_console.py --no-config --qwen
 python3 dev_console.py --no-config --qwen /absolute/path/to/request.txt
 ```
 
+For the standalone Rust GPU view open **Qwen-Plasma.command** or run
+`cargo run --locked -p plasma-reactor -- --qwen`. It attaches directly to the
+same local feed. [Plasma controls and status indicators](../../experiments/plasma-reactor/README.md#watch-qwenrunner).
+
 ## Run a job
 
 Use Node.js 22+ and a compatible Qwen model served by llama.cpp at
@@ -61,7 +65,7 @@ percentage of work completed.
 - **LIVE** needs a running process and a fresh status. **STALE** means no update
   for three minutes. **OFFLINE** indicates a missing worker and **LAST RUN** a
   terminal status. Missing metrics show `--`.
-- For the optional native GPU view, run
+- To forward pulses only from Arena to an HTTP event window, run
   `cargo run --locked -p plasma-reactor -- --listen 8765` separately and start
   the viewer with `--qwen --qwen-plasma 8765`. The viewer sends the latest new
   step per poll to the IPv4 loopback listener. Each message contains a hashed

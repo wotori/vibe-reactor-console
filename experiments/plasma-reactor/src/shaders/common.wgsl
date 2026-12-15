@@ -5,7 +5,7 @@ struct Frame {
     impulse: f32,
     aspect: f32,
     wireframe: f32,
-    pad: f32,
+    agent_ring: f32,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;

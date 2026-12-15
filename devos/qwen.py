@@ -38,7 +38,7 @@ ACTIONS = {
 ERRORS = frozenset(("file_size", "file_type", "file_access", "file_connection", "file_page",
                     "file_storage", "file_tls", "file_dns", "file_timeout", "file_missing",
                     "protected", "duplicate", "challenge", "navigation", "link", "too_long",
-                    "invalid", "runtime", "unavailable", "end", "no_match", "bad_search"))
+                    "invalid", "runtime", "unavailable", "end", "no_match", "bad_search", "invalid_url"))
 FINAL = frozenset(("paused", "completed", "incomplete", "failed", "input_error", "dialog_error"))
 
 
@@ -158,6 +158,20 @@ def sample(folder, now=None):
                     {b"show": True, b"hide": False}.get(mode), target=_count(status.get("target")), activity=action)
 
 
+def read_frame(folder, toggle=False):
+    frame = sample(folder)
+    if toggle and frame.quality in ("LIVE", "STALE") and frame.state not in ("captcha", "question"):
+        temp = folder / ("view." + uuid.uuid4().hex)
+        try:
+            with temp.open("xb") as f:
+                f.write(b"hide" if frame.visible else b"show")
+            temp.replace(folder / "view.mode")
+            frame = sample(folder)
+        except OSError:
+            pass
+    return frame
+
+
 def pulse(port, item):
     """Explicit loopback only. No proxies, redirects, task IDs or user text."""
     identity = "{}:{}".format(item.timestamp, item.step)
@@ -190,18 +204,10 @@ class Feed:
         last = time.time()
         link = "ARMED" if self.plasma else ""
         while not self._stop.is_set():
-            frame = sample(self.folder)
-            if self._toggle.is_set():
+            toggle = self._toggle.is_set()
+            if toggle:
                 self._toggle.clear()
-                if frame.quality in ("LIVE", "STALE"):
-                    temp = self.folder / ("view." + uuid.uuid4().hex)
-                    try:
-                        with temp.open("xb") as f:
-                            f.write(b"hide" if frame.visible else b"show")
-                        temp.replace(self.folder / "view.mode")
-                        frame = sample(self.folder)
-                    except OSError:
-                        pass
+            frame = read_frame(self.folder, toggle)
             if self.plasma and frame.quality in ("LIVE", "LAST RUN") and frame.events:
                 event = frame.events[-1]
                 if last < event.timestamp <= time.time() + 2:
@@ -213,3 +219,40 @@ class Feed:
     def close(self):
         self._stop.set()
         self._thread.join(timeout=1)
+
+
+def plasma_frame(frame, since, now, previous_step):
+    """The native HUD receives fixed labels and counters over a private pipe."""
+    latest = frame.events[-1] if frame.events else None
+    rows = []
+    for item in reversed(frame.events):
+        rows.append(dict(step=item.step, label=ACTIONS[item.action], error=item.error,
+                         fresh=frame.quality in ("LIVE", "LAST RUN")
+                         and item.step > previous_step and max(since, now - 2) < item.timestamp <= now))
+    return dict(quality=frame.quality, state=STATES[frame.state], step=frame.step,
+                age=int(frame.age) if frame.age is not None else None,
+                activity="Model inference" if frame.activity == "model" else ACTIONS.get(frame.activity),
+                attention=frame.state in ("captcha", "question"),
+                confirmed=frame.state == "completed", visible=frame.visible,
+                target=frame.target, files=latest.files if latest else None,
+                sources=latest.sources if latest else None, changes=latest.changes if latest else None,
+                checks=latest.checks if latest else None, parts=latest.parts if latest else None,
+                rows=rows)
+
+
+def plasma_pipe(task, commands, output):
+    folder = run_directory(task)
+    since, last_step = time.time(), -1
+    for command in commands:
+        if command not in ("poll\n", "toggle\n"):
+            break
+        frame = read_frame(folder, command == "toggle\n")
+        now = time.time()
+        print(json.dumps(plasma_frame(frame, since, now, last_step)), file=output, flush=True)
+        if frame.step is not None:
+            last_step = frame.step
+
+
+if __name__ == "__main__":
+    import sys
+    plasma_pipe(sys.argv[1], sys.stdin, sys.stdout)

@@ -1,6 +1,7 @@
 """Qwen Arena tests use temporary telemetry only. No task or model required."""
 
 from datetime import datetime, timezone
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from devos.cli import parser, runtime_options
-from devos.qwen import Feed, Snapshot, pulse, run_directory, sample
+from devos.qwen import Feed, Snapshot, plasma_pipe, pulse, run_directory, sample
 from devos.renderer import Renderer
 from devos.runtime import Runtime
 from devos.session import Session
@@ -173,3 +174,47 @@ class QwenTests(unittest.TestCase):
                 submit.assert_not_called()
             finally:
                 watcher.close()
+
+    def test_native_pipe_redaction_new_steps_and_no_replay(self):
+        def commands():
+            yield "poll\n"
+            time.sleep(.005)
+            self.status.write_text('{"status":"running","step":7,"activity":"Secret URL"}')
+            self.log.write_text(self.line(5) + self.line(6, "read") +
+                                self.line(7, "download").replace('"error": ""', '"error": "Secret URL"'))
+            yield "poll\n"
+            self.log.write_text(self.line(7, "download"))
+            yield "toggle\n"
+            yield "unsupported\n"
+            yield "toggle\n"
+
+        data = StringIO()
+        with patch("devos.qwen.run_directory", return_value=self.root):
+            plasma_pipe("unused", commands(), data)
+        self.assertNotIn("NEVER SHOW THIS", data.getvalue())
+        self.assertNotIn("Secret URL", data.getvalue())
+        first, next_frame, duplicate = map(json.loads, data.getvalue().splitlines())
+        self.assertEqual(first["quality"], "LIVE")
+        self.assertEqual(first["activity"], "Model inference")
+        self.assertEqual((first["files"], first["target"]), (2, 7))
+        self.assertFalse(first["rows"][0]["fresh"])
+        self.assertEqual([row["fresh"] for row in next_frame["rows"]], [True, True, False])
+        self.assertEqual(next_frame["rows"][0]["error"], "error")
+        self.assertFalse(duplicate["rows"][0]["fresh"])
+        self.assertFalse(duplicate["visible"])
+
+    def test_native_manual_checks_and_offline_are_read_only(self):
+        for state in ("captcha", "question", "completed", "incomplete"):
+            self.status.write_text(json.dumps(dict(status=state, step=5)))
+            data = StringIO()
+            with patch("devos.qwen.run_directory", return_value=self.root):
+                plasma_pipe("unused", ["toggle\n"], data)
+            frame = json.loads(data.getvalue())
+            self.assertTrue(frame["visible"])
+            self.assertEqual(frame["attention"], state in ("captcha", "question"))
+            self.assertEqual(frame["confirmed"], state == "completed")
+        self.status.unlink()
+        data = StringIO()
+        with patch("devos.qwen.run_directory", return_value=self.root):
+            plasma_pipe("unused", ["toggle\n"], data)
+        self.assertEqual(json.loads(data.getvalue())["quality"], "NO SIGNAL")

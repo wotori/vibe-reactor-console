@@ -21,6 +21,7 @@ pub struct HudInfo<'a> {
     pub latest: Option<&'a str>,
     pub api: &'a str,
     pub demo: bool,
+    pub qwen: Option<&'a crate::qwen::Snapshot>,
 }
 
 /// Physical surface pixels. A portrait or narrow window stacks the instruments.
@@ -220,6 +221,154 @@ impl Paint<'_> {
         }
     }
 
+    fn agent(&mut self, frame: &crate::qwen::Snapshot, area: [f32; 4]) {
+        let [x, y, w, h] = area;
+        let accent = match frame.quality() {
+            "LIVE" if !frame.flag("attention") => MINT,
+            "LAST RUN" if frame.flag("confirmed") => MINT,
+            "NO SIGNAL" | "OFFLINE" => MUTED,
+            _ => AMBER,
+        };
+        let badge = format!("QWEN / LOCAL    •    {}", frame.quality());
+        self.text(x, y, 12.0, &badge, accent, w);
+        let state = frame.label("state");
+        let title = match (frame.label("activity"), frame.quality()) {
+            (_, "NO SIGNAL") => "Waiting for QwenRunner",
+            (action, "LIVE") if !action.is_empty() && state == "Working" => action,
+            _ => state,
+        };
+        self.text(x, y + 24.0, 18.0, title, TEXT, w);
+        if h < 75.0 {
+            return;
+        }
+        if frame.quality() == "NO SIGNAL" {
+            self.text(
+                x,
+                y + 53.0,
+                12.5,
+                "Start or resume the runner to attach.",
+                TEXT,
+                w,
+            );
+            return;
+        }
+        let detail = format!(
+            "STEP {}    •    UPDATED {}s AGO",
+            frame.count("step"),
+            frame.count("age")
+        );
+        self.text(x, y + 53.0, 11.5, &detail, MUTED, w);
+        if h < 152.0 {
+            return;
+        }
+        self.solid([x, y + 80.0, w, 1.0], LINE);
+        let files = if frame.count("target") == "--" {
+            frame.count("files")
+        } else {
+            format!("{} / {}", frame.count("files"), frame.count("target"))
+        };
+        let checks = format!("{} / {}", frame.count("checks"), frame.count("parts"));
+        for (i, (name, count)) in [
+            ("FILES", files),
+            ("SOURCES", frame.count("sources")),
+            ("CHECKED", checks),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let col = w / 3.0;
+            let left = x + col * i as f32;
+            self.text(left, y + 96.0, 11.0, name, MUTED, col - 3.0);
+            self.text(
+                left,
+                y + 117.0,
+                16.0,
+                count,
+                if i == 0 { MINT } else { TEXT },
+                col - 3.0,
+            );
+        }
+        self.solid([x, y + 149.0, w, 1.0], LINE);
+        if h < 200.0 {
+            return;
+        }
+        let footer = if frame.connected() {
+            if frame.flag("attention") {
+                "Check the Qwen dialog"
+            } else if frame.flag("visible") {
+                "[Enter] Hide Chrome"
+            } else {
+                "[Enter] Show Chrome"
+            }
+        } else {
+            "[Esc] Close viewer"
+        };
+        self.text(x, y + h - 13.0, 12.0, footer, accent, w);
+        if h < 242.0 {
+            return;
+        }
+        let heading = format!("RECENT STEPS     /     {} EDITS", frame.count("changes"));
+        self.text(x, y + 169.0, 11.0, &heading, MUTED, w);
+        let rows = frame.rows();
+        let gap = 2.0;
+        let width = (w + gap) / 48.0;
+        for i in 0..48 {
+            let color = match rows.get(47 - i) {
+                None => LINE,
+                Some(row) if row["error"] != "" => AMBER,
+                Some(row) if row["label"] == "Download" => LEMON,
+                Some(_) => MINT,
+            };
+            self.solid(
+                [x + i as f32 * width, y + 192.0, (width - gap).max(0.5), 6.0],
+                color,
+            );
+        }
+        let mut top = y + 216.0;
+        let end = y + h - 36.0;
+        for (i, row) in rows.iter().enumerate() {
+            let error = row["error"].as_str().unwrap_or("");
+            let height = if error.is_empty() { 24.0 } else { 41.0 };
+            if top + height - 6.0 > end {
+                break;
+            }
+            let color = if !error.is_empty() {
+                AMBER
+            } else if i == 0 {
+                MINT
+            } else {
+                TEXT
+            };
+            if i == 0 {
+                self.solid(
+                    [x - 7.0, top - 4.0, w + 14.0, height - 1.0],
+                    [0.009, 0.023, 0.027, 1.0],
+                );
+                self.solid([x - 7.0, top - 4.0, 2.0, height - 1.0], color);
+            }
+            self.text(x, top, 12.0, &format!("#{}", row["step"]), MUTED, 58.0);
+            self.text(
+                x + 61.0,
+                top,
+                13.0,
+                row["label"].as_str().unwrap_or(""),
+                color,
+                w - 61.0,
+            );
+            if !error.is_empty() {
+                self.text(
+                    x + 61.0,
+                    top + 18.0,
+                    11.5,
+                    &format!("! {}", error.replace('_', " ")),
+                    AMBER,
+                    w - 61.0,
+                );
+            }
+            top += height;
+        }
+    }
+
     fn panel(&mut self, scene: [f32; 4], sources: &[Source], time: f32, info: &HudInfo<'_>) {
         let [sx, sy, sw, sh] = scene;
         let [w, h] = self.size;
@@ -255,7 +404,9 @@ impl Paint<'_> {
                 let width = style.len() as f32 * 11.5 * ADVANCE + 1.0;
                 self.text(sx + sw - pad - width, sy + pad, 11.5, style, MINT, width);
             }
-            let unit = if info.active == 1 {
+            let unit = if info.qwen.is_some() {
+                "QWEN TRACERS"
+            } else if info.active == 1 {
                 "API TRACER"
             } else {
                 "API TRACERS"
@@ -278,6 +429,10 @@ impl Paint<'_> {
             return;
         }
 
+        if let Some(frame) = info.qwen {
+            self.agent(frame, [pad, top + pad, inner, ph - 2.0 * pad]);
+            return;
+        }
         let (source, cursor) = select_source(sources, time);
         self.solid([pad, top + pad + 4.0, 13.0, 2.0], MINT);
         self.text(

@@ -14,6 +14,43 @@ Press **W** to switch between plasma and wireframe in either view. To start with
 
 The default source is a snapshot of the WGSL files compiled into the binary. Add `--source devos/bindings.py` to type a UTF-8 file from disk instead (up to 512 KiB, read at startup). Omit `--listen` to run offline.
 
+### Watch QwenRunner
+
+Open **Qwen-Plasma.command** on macOS. From the repository root the equivalent is
+
+```sh
+cargo run --locked -p plasma-reactor -- --qwen
+cargo run --locked -p plasma-reactor -- --wireframe --qwen /absolute/path/to/request.txt
+```
+
+The default task path is `~/Desktop/task.txt`. Only the path is used to locate
+the [worker](../../tools/qwen-runner/README.md) feed. Opening the window leaves
+the agent alone. You can open it before, during or after a run. No terminal
+dashboard, listening port or model connection is required. This mode uses the
+same Python 3.9+ standard library sampler as Agent Arena over a private pipe.
+The Rust executable embeds the sampler and runs it with `python3` (`python` on
+Windows). QwenRunner itself targets macOS.
+
+The left panel shows the current operation, step, age of the last status, saved
+files and minimum target when known, sources, checked task sections and edits.
+Missing counts appear as `--`. The strip covers up to 48 recent steps, newest
+on the right. Amber indicates errors, yellow indicates downloads and mint marks
+other actions. Read **Files** for the actual saved count. The log lists recent
+steps newest first. Only fresh arrivals pulse the core. An amber breathing ring
+requests your attention and a steady mint ring means the model reported completion.
+Use the worker’s `--validate` command for a separate local integrity check.
+
+**Enter** requests showing or hiding Chrome during an active run. Manual checks
+take precedence. **Tab** toggles the panel, **W** changes the material and
+**Esc** closes the window. The agent keeps running. Manual pulses, mock events,
+HTTP events and source files are disabled in this mode.
+
+The sampler polls twice a second. **LIVE** needs a running process and a fresh
+status. **STALE** indicates more than three minutes without a status update,
+**OFFLINE** means the worker disappeared and **LAST RUN** marks a terminal state.
+**NO SIGNAL** means no usable status. No task text, model replies, page contents,
+URLs, file names or checkpoint data enter the visualization.
+
 ### Work messages
 
 Start the reactor with `--listen 8765` to accept local work messages. You can combine it with `--mock-events` to see both sources in the same field. Send one JSON object per message to `POST /v1/events` from another terminal:

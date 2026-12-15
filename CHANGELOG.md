@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.0 — 2026-12-15
+
+- Plasma Reactor 0.4.0 now attaches to QwenRunner with `--qwen` or **Qwen-Plasma.command**. The native Rust panel shows live activity, step history, failures, downloads and review counts. Enter toggles Chrome without restarting the agent.
+- New steps light up GPU tracers. A breathing amber ring marks a request for input and a steady mint ring marks model confirmation. Previous steps populate history without replaying pulses.
+- The optional mode uses the existing Python sampler over a private pipe and works without a dashboard or open port. It excludes mock, file and HTTP inputs.
+- Verified the macOS Metal window with synthetic telemetry and attached to a running worker. Passed 10 Rust tests, Clippy, the Windows cross-check, 520 Python tests and 34 worker tests.
+
 ## 0.18.0 — 2026-12-15
 
 - Added a local QwenRunner feed in Agent Arena, including activity, file and verification counters, browser visibility and a reactor driven by observed steps. The optional Plasma bridge sends anonymous step events to loopback.
