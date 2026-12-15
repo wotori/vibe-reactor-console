@@ -41,10 +41,10 @@ function transferProgress(index,pos,total){
     report('running')
   }
 }
-reader.download=(state,url,parts,index=0,inspect=false)=>{
+reader.download=(state,url,parts,index=0,inspect=false,solo=false)=>{
   const worker=workers[index]??=new Reader(report)
   worker.transferProgress=(pos,total)=>transferProgress(index,pos,total)
-  return download(downloads,state,url,worker,parts,model,inspect)
+  return download(downloads,state,url,worker,parts,model,inspect,solo)
 }
 reader.checkFiles=state=>intact(downloads,state.files)
 const model=new Model()

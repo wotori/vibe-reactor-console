@@ -152,7 +152,7 @@ export async function retryTransfer(transfer,wait=delay,budget=125000) {
     }
   }
 }
-export async function download(folder,s,url,reader,parts=[],model,inspect=false) {
+export async function download(folder,s,url,reader,parts=[],model,inspect=false,solo=false) {
   if(s.offline||!s.plans?.some(x=>x.proof==='files')) throw Error('protected')
   const specified=reader && parts.some(text=>text.split(/[\s<>"'()\[\]]+/).some(t=>t.replace(/[.,;!?]+$/,'')===url))
   if(specified && catalogPage(url)){
@@ -165,8 +165,19 @@ export async function download(folder,s,url,reader,parts=[],model,inspect=false)
   const target=delayed ? await waitForAttachment(reader,url,inspect?model:null) : url
   if(delayed && discPage(url)){
     ensureFolder(folder)
+    let method
+    const choose=solo && model ? async (start,total)=>{
+      method??=(await model.structured(
+        'Choose how to resume this interrupted public archive. stream keeps one continuous HTTP response. ranges uses up to three bounded requests with a strong validator and ordered checkpointing. Consider the size and prior failures. Use a single stream if uncertain.',
+        [['Bytes received',String(start)],['Total bytes',String(total)],['Last error',s.queue?.failures?.[url]]],
+        {method:['stream','ranges']},100)).method
+      s.queue.transfers??=[]
+      s.queue.transfers.push({step:s.step,method,start,total})
+      return method==='ranges'
+    }:undefined
     return retryTransfer(signal=>streamDisc(folder,s.files??=[],url,
-      start=>pinnedGet(target,signal,start?{...referer,Range:'bytes='+start+'-'}:referer),reader.transferProgress),delay,1200000)
+      (start,end,tag)=>pinnedGet(target,signal,start?{...referer,Range:'bytes='+start+'-'+(end??''),
+        ...(tag?{'If-Range':tag}:{})}:referer),reader.transferProgress,choose),delay,3600000)
   }
   const file=await retryTransfer(signal=>fetchFile(target,delayed?0:4,signal,delayed?'game':false))
   if(delayed)file.url=url

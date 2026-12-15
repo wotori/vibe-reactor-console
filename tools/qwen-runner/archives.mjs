@@ -96,7 +96,45 @@ export function transferSize(response,start){
   return start+remaining
 }
 
-export async function streamDisc(folder,files,url,request,progress) {
+// Only use parallel ranges on a single resumed download. Keep the same
+// three-transfer budget as the queue, and commit contiguous data in order.
+async function segment(request,start,end,total,tag) {
+  const r=await request(start,end,tag)
+  try{
+    if([401,403,407,429].includes(r.statusCode))throw Error('file_access')
+    if(r.statusCode!==206 || r.headers.etag!==tag ||
+       r.headers['content-range']!=='bytes '+start+'-'+end+'/'+total ||
+       Number(r.headers['content-length'])!==end-start+1)throw Error('navigation')
+    const data=Buffer.alloc(end-start+1)
+    let offset=0
+    for await(const chunk of r){
+      if(offset+chunk.length>data.length)throw Error('file_size')
+      offset+=chunk.copy(data,offset)
+    }
+    if(offset!==data.length||!r.complete)throw Error('file_connection')
+    return data
+  }finally{r.destroy()}
+}
+async function* ranges(request,start,total,tag) {
+  const size=4*1024**2
+  while(start<total){
+    const batch=[]
+    while(batch.length<3 && start<total){
+      const end=Math.min(total,start+size)-1
+      batch.push(segment(request,start,end,total,tag))
+      start=end+1
+    }
+    const results=await Promise.allSettled(batch)
+    const denied=results.find(x=>x.reason?.message==='file_access')
+    if(denied)throw denied.reason
+    for(const item of results){
+      if(item.status==='rejected')throw item.reason
+      yield item.value
+    }
+  }
+}
+
+export async function streamDisc(folder,files,url,request,progress,chooseRanges) {
   if(!discPage(url))throw Error('protected')
   const part=join(folder,'.'+digest(url)+'.part')
   const fd=openSync(part,constants.O_RDWR|constants.O_CREAT|constants.O_NOFOLLOW|constants.O_NONBLOCK,0o600)
@@ -119,7 +157,12 @@ export async function streamDisc(folder,files,url,request,progress) {
       if(used()+total>cap)throw Error('file_size')
       let pos=start
       progress?.(pos,total)
-      for await(const chunk of response){
+      const tag=response.headers.etag
+      const split=start>0 && total-start>12*1024**2 && /^"[^"\r\n]{1,128}"$/.test(tag) &&
+        await chooseRanges?.(start,total)
+      if(split)response.destroy()
+      const chunks=split?ranges(request,start,total,tag):response
+      for await(const chunk of chunks){
         if(pos+chunk.length>total)throw Error('file_size')
         let off=0
         while(off<chunk.length){
@@ -130,7 +173,7 @@ export async function streamDisc(folder,files,url,request,progress) {
         }
         progress?.(pos,total)
       }
-      if(!response.complete||pos!==total||fstatSync(fd).size!==total)throw Error('file_size')
+      if((!split&&!response.complete)||pos!==total||fstatSync(fd).size!==total)throw Error('file_size')
       discard=true
       const ext=archiveType(fd,total)
       const sha=diskHash(part,total)

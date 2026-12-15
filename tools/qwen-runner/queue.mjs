@@ -97,7 +97,7 @@ export async function listStep(s,urls,model,browser,save,interrupted) {
       let error=null
       try {
         const inspect=recovering && decisions.findLast(d=>d.index===urls.indexOf(url))?.action==='inspect'
-        await browser.download(s,url,[url],index,!!inspect)
+        await browser.download(s,url,[url],index,!!inspect,width===1)
         delete failures[url]
         delete attempts[url]
       }catch(e) {

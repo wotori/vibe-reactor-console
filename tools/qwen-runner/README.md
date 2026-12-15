@@ -86,6 +86,11 @@ Temporary attachment links stay out of the saved file manifest. Normal file
 limits apply except for supported PlayStation disc pages, which can stream
 a ZIP, 7z or single-volume RAR 4 archive up to 1 GiB per file with a 24 GiB aggregate check.
 A partial transfer can resume if the server returns the requested range.
+For one large interrupted download, Qwen can select a single stream or
+ordered ranges. The latter needs a strong ETag, limits concurrency to three
+requests and checks each range against the same ETag and expected length.
+Only contiguous bytes are written. The disc transfer budget is one hour per
+attempt group. A stalled connection still times out after 45 seconds.
 The worker checks the archive envelope and computes SHA-256. It never
 extracts or launches the contents. A hash detects subsequent local changes
 and does not establish the publisher or contents of an archive.

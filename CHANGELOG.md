@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.3 — 2026-12-15
+
+- When resuming one large disc download, Qwen can choose a stream or bounded parallel ranges on servers with a strong ETag. The reader rejects changed or mismatched responses and writes only contiguous bytes. Slow disc transfers have a longer deadline.
+
 ## 0.21.2 — 2026-12-15
 
 - Check the actual format of disc attachments regardless of the link label. Support single-volume RAR 4 and 7z with a recognized trailing metadata record.

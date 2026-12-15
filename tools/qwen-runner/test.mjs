@@ -701,3 +701,36 @@ test('the exact Save Game response can report a missing file even while the page
   assert.equal(p.listenerCount('response'),0)
   assert.equal(p.intercept,undefined)
 })
+test('parallel resumption commits ranges in order and rejects a changed entity',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'queue-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const data=Buffer.alloc(13*1024**2)
+  const zip=sampleZip()
+  zip.copy(data,0,0,31)
+  zip.copy(data,data.length-69,31)
+  data.writeUInt32LE(data.length-69,data.length-6)
+  data[5*1024**2]=123
+  const files=[]
+  let unstable=true
+  async function request(start,end,tag){
+    const r=responseFor(data.subarray(0,end===undefined?data.length:end+1),start)
+    r.headers.etag='"version"'
+    if(end!==undefined){
+      assert.equal(tag,'"version"')
+      r.headers['content-range']='bytes '+start+'-'+end+'/'+data.length
+      if(unstable && start>1024)r.headers.etag='"changed"'
+    }
+    return r
+  }
+  await assert.rejects(streamDisc(dir,files,discURL,async()=>{
+    const r=responseFor(data.subarray(0,1024))
+    r.headers['content-length']=String(data.length)
+    r.complete=false
+    return r
+  }))
+  await assert.rejects(streamDisc(dir,files,discURL,request,null,()=>true),/navigation/)
+  assert.equal(files.length,0)
+  unstable=false
+  const f=await streamDisc(dir,files,discURL,request,null,()=>true)
+  assert.deepEqual(readFileSync(join(dir,f.name)),data)
+})
