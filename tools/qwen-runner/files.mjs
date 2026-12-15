@@ -1,5 +1,6 @@
 import {mkdirSync,writeFileSync,lstatSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
+import {setTimeout as delay} from 'node:timers/promises'
 import {createHash} from 'node:crypto'
 import {get} from 'node:https'
 import {lookup} from 'node:dns/promises'
@@ -116,18 +117,28 @@ export function failureCode(e) {
   if(e instanceof SyntaxError||e.code==='ERR_ENCODING_INVALID_ENCODED_DATA')return 'file_type'
   return 'unavailable'
 }
-export async function download(folder,s,url) {
-  if(s.offline||!s.plans?.some(x=>x.proof==='files')) throw Error('protected')
-  for(let i=0;i<2;i++){
+// Retry transient transport failures only. Each attempt validates the URL,
+// resolves DNS again and pins the checked address for every redirect.
+export async function retryTransfer(transfer,wait=delay) {
+  const pauses=[1500,6000,15000]
+  const deadline=AbortSignal.timeout(125000)
+  for(let attempt=0;;attempt++){
+    if(deadline.aborted) throw Error('file_timeout')
     try {
-      const f=await fetchFile(url,4,AbortSignal.timeout(90000))
-      return persist(folder,s.files??=[],f)
+      return await transfer(AbortSignal.any([deadline,AbortSignal.timeout(90000)]))
     } catch(e) {
       const code=failureCode(e)
-      if(i===1||!['file_connection','file_timeout','file_dns'].includes(code))throw Error(code)
-      await new Promise(resolve=>setTimeout(resolve,1500))
+      if(deadline.aborted) throw Error('file_timeout')
+      if(attempt>=pauses.length || !['file_connection','file_timeout','file_dns'].includes(code)) throw Error(code)
+      await wait(pauses[attempt],undefined,{signal:deadline}).catch(()=>{throw Error('file_timeout')})
     }
   }
+}
+export async function download(folder,s,url) {
+  if(s.offline||!s.plans?.some(x=>x.proof==='files')) throw Error('protected')
+  const file=await retryTransfer(signal=>fetchFile(url,4,signal))
+  try {return persist(folder,s.files??=[],file)}
+  catch(e){throw Error(failureCode(e))}
 }
 export function manifest(files=[]){
   return files.map((f,i)=>[i+1,f.name,f.bytes+' bytes',f.url.slice(0,270)].join(' ')).join('\n')

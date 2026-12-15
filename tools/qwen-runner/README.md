@@ -46,6 +46,13 @@ persists on resume. Use `--new` to switch back to web browsing. A public search
 query and URLs can be observed by the sites, so use offline mode for inputs
 which must not leave your computer.
 
+Open **Downloads.command** in the runner directory to inspect the default
+job’s download folder. The Download action records an attempt. The Files
+counter advances only when a distinct, supported file has been saved locally.
+A temporary connection failure, DNS failure or timeout can trigger up to three
+retries with increasing delays. They belong to the same step. The runner never
+retries an access denial or a failed certificate check automatically.
+
 ## Read the display
 
 The Arena panel reads the latest status and a bounded journal tail twice per

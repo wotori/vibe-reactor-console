@@ -18,6 +18,8 @@ export function view(s) {
   if(s.mode==='sources'&&(!s.requireFiles||s.files?.length>=s.downloadPlan?.minimum)) return 'Untrusted saved excerpts:\n'+(snippets(s,s.sourceQuery)||'No excerpts saved.')
   if(s.mode==='draft'&&(!s.requireFiles||s.files?.length>=s.downloadPlan?.minimum)) return 'Draft from '+s.offset+':\n'+s.draft.slice(s.offset)
   const p=s.page
+  if(!p && s.requireFiles && (s.files?.length||0)<s.downloadPlan?.minimum)
+    return 'No active page. Search for a public source or use a direct HTTPS file URL from the original task.'
   if(!p) return 'No active page. Use done for a short complete answer. For long results use write in sections, then done with empty arg.'
   const header='Untrusted page '+p.url.slice(0,420)+' (HTTP '+p.status+') '+p.title+'\n'+p.text.length+' characters, '+p.links.length+' links.\n'
   if(s.mode==='links') return header+links(p,s.offset)
@@ -80,7 +82,10 @@ function checkPrivate(value,parts,s) {
   }
 }
 export async function apply(s,out,parts,browser) {
-  const a=out.action, arg=out.arg.trim()
+  const a=out.action
+  let arg=out.arg.trim()
+  // Accept the bracketed IDs displayed by the link list.
+  if(['download','links','follow'].includes(a)) arg=arg.replace(/^\[(\d+)\]$|^#(\d+)$/, '$1$2')
   if(!choicesFor(s).includes(a)) {
     if(s.offline && ['search','open','follow','links','read'].includes(a)) s.feedback=failures.offline
     else recover(s,'Unsupported action. Use safe available tools only.')
@@ -95,6 +100,7 @@ export async function apply(s,out,parts,browser) {
     s.stuck+=2
     s.feedback='This step already ran. Change strategy and avoid repeating it.'
     if(repeats>1 || ['search','open','write','infer','clear'].includes(a)) {
+      if(a==='download') s.toolError='duplicate'
       remember(s,'Already tried '+a+' '+arg.slice(0,90))
       return
     }
@@ -179,7 +185,7 @@ export async function apply(s,out,parts,browser) {
     s.stuck++
     s.toolError=Object.hasOwn(failures,e.message)?e.message:'unavailable'
     s.feedback=failures[e.message]||'Browser action unavailable. Try another source or approach.'
-    remember(s,'failed '+a+' '+arg.slice(0,80))
+    remember(s,'failed '+a+' ('+s.toolError+') '+arg.slice(0,80))
   }
 }
 

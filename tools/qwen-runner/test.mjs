@@ -396,3 +396,46 @@ test('technical failure summaries do not include URLs, tokens or system paths',(
     assert.equal(failureCode({code,message:'https://secret.example.org/?token=x'}),expected)
   }
 })
+
+import {retryTransfer} from './files.mjs'
+test('temporary network failure can recover after a longer delay',async()=>{
+  const delays=[]
+  let count=0
+  const result=await retryTransfer(async signal=>{
+    assert.ok(signal instanceof AbortSignal)
+    if(++count<3)throw Object.assign(Error(),{code:'ECONNRESET'})
+    return 'ok'
+  },async ms=>{delays.push(ms)})
+  assert.equal(result,'ok')
+  assert.deepEqual(delays,[1500,6000])
+})
+test('retries are bounded and never retry denial, unsafe content or TLS errors',async()=>{
+  for(const [code,expected,limit] of [['ENOTFOUND','file_dns',4],['file_access','file_access',1],
+    ['file_type','file_type',1],['protected','protected',1],['ERR_TLS_CERT_ALTNAME_INVALID','file_tls',1]]){
+    let count=0
+    await assert.rejects(retryTransfer(async()=>{
+      count++
+      throw Object.assign(Error(code),{code})
+    },async()=>{}),{message:expected})
+    assert.equal(count,limit)
+  }
+})
+test('copying a bracketed link ID works, malformed references are not guessed',async()=>{
+  const s=reviewing('')
+  s.review=false
+  s.requireFiles=true
+  s.downloadPlan={minimum:2}
+  s.plans[0]={...plan,proof:'files'}
+  assert.doesNotMatch(view(s),/Use done/)
+  s.page=page
+  const requests=[]
+  const b={async download(state,url){
+    requests.push(url)
+    throw Error('file_connection')
+  }}
+  await apply(s,step('download','[1]'),['test'],b)
+  assert.match(s.history.at(-1),/file_connection/)
+  await apply(s,step('download','[1] https://example.com'),['test'],b)
+  assert.equal(s.toolError,'link')
+  assert.deepEqual(requests,[page.links[0].url])
+})

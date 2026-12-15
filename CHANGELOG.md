@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19.1 — 2026-12-15
+
+- QwenRunner retries temporary network failures after 1.5, 6 and 15 seconds. Each attempt checks the destination again. Access denials, invalid certificates and unsupported files stop immediately.
+- Numbered links now accept the same bracketed IDs shown to the model. Recovery preserves the technical cause of failed transfers. Repeated downloads skipped by the loop guard are marked as duplicates.
+- All 37 worker tests passed, including bounded retries, refusal handling and selection of a displayed link. A separate public text file passed the local digest check.
+
 ## 0.19.0 — 2026-12-15
 
 - Plasma Reactor 0.4.0 now attaches to QwenRunner with `--qwen` or **Qwen-Plasma.command**. The native Rust panel shows live activity, step history, failures, downloads and review counts. Enter toggles Chrome without restarting the agent.

@@ -221,7 +221,10 @@ export async function workflow(s,parts,model,browser) {
   s.stale=changed ? 0 : (s.stale||0)+1
   if(s.idleSteps>=4) s.stale=Math.max(3,s.stale)
   if(s.stale>=3 && !s.review && !s.candidate){
-    s.feedback='Repeated views produced no new evidence. Switch to a distinct primary source or write the supported portion of the deliverable. Never invent missing facts.'
+    const missing=s.requireFiles&&(s.files?.length||0)<s.downloadPlan.minimum
+    const advice=missing ? 'Find a different authorized direct source for the next missing file. Use a listed link ID.' :
+      'Repeated views produced no new evidence. Switch to a distinct primary source or write the supported portion of the deliverable. Never invent missing facts.'
+    s.feedback=s.toolError ? s.feedback+' '+advice : advice
   }
   if(before!==s.draft) {
     s.metrics.changes++
