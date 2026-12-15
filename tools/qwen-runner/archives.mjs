@@ -61,7 +61,7 @@ export function transferSize(response,start){
   return start+remaining
 }
 
-export async function streamDisc(folder,files,url,request) {
+export async function streamDisc(folder,files,url,request,progress) {
   if(!discPage(url))throw Error('protected')
   const part=join(folder,'.'+digest(url)+'.part')
   const fd=openSync(part,constants.O_RDWR|constants.O_CREAT|constants.O_NOFOLLOW|constants.O_NONBLOCK,0o600)
@@ -83,6 +83,7 @@ export async function streamDisc(folder,files,url,request) {
       const used=()=>files.reduce((n,f)=>n+f.bytes,0)
       if(used()+total>cap)throw Error('file_size')
       let pos=start
+      progress?.(pos,total)
       for await(const chunk of response){
         if(pos+chunk.length>total)throw Error('file_size')
         let off=0
@@ -92,6 +93,7 @@ export async function streamDisc(folder,files,url,request) {
           pos+=n
           off+=n
         }
+        progress?.(pos,total)
       }
       if(!response.complete||pos!==total||fstatSync(fd).size!==total)throw Error('file_size')
       discard=true
@@ -109,6 +111,7 @@ export async function streamDisc(folder,files,url,request) {
       return record
     }finally{response.destroy()}
   }finally{
+    progress?.(0,0)
     closeSync(fd)
     if(discard)unlinkSync(part)
   }

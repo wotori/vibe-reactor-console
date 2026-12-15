@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.21.1 — 2026-12-15
+
+- Recognize PlayStation media attachments explicitly labelled 7z. The on-disk format still comes from the validated archive header.
+- Plasma Reactor 0.6.1 shows aggregate MiB for active disc transfers. Progress refreshes status while data arrives, with no extra steps or filenames in the journal.
+
 ## 0.21.0 — 2026-12-15
 
 - Plasma Reactor 0.6.0 adds paste shortcuts, an explicit paste button and an XLSX picker to the macOS Qwen composer. A workbook creates a draft of supported links. Starting a job remains a separate action.

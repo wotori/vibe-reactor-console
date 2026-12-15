@@ -80,6 +80,8 @@ class Snapshot:
     activity: str = ""
     can_hint: bool = False
     hint_status: str = ""
+    loaded_mib: Optional[int] = None
+    total_mib: Optional[int] = None
 
 
 def _count(value):
@@ -288,7 +290,8 @@ def sample(folder, now=None, *, summary=False):
     can_hint, hint_status = _hint_status(folder, status)
     return Snapshot(state, quality, step, age, tuple(events.values())[-48:],
                     {b"show": True, b"hide": False}.get(mode), target=_count(status.get("target")), activity=action,
-                    can_hint=can_hint and sys.platform == "darwin", hint_status=hint_status)
+                    can_hint=can_hint and sys.platform == "darwin", hint_status=hint_status,
+                    loaded_mib=_count(status.get("loadedMiB")), total_mib=_count(status.get("totalMiB")))
 
 
 def read_frame(folder, toggle=False):
@@ -363,9 +366,13 @@ def plasma_frame(frame, since, now, previous_step):
         rows.append(dict(step=item.step, label=ACTIONS[item.action], error=item.error,
                          fresh=frame.quality in ("LIVE", "LAST RUN")
                          and item.step > previous_step and max(since, now - 2) < item.timestamp <= now))
+    activity = "Model inference" if frame.activity == "model" else ACTIONS.get(frame.activity)
+    if (frame.activity == "download" and frame.loaded_mib is not None and frame.total_mib
+            and frame.loaded_mib <= frame.total_mib <= 3072):
+        activity = f"Download {frame.loaded_mib}/{frame.total_mib} MiB"
     return dict(quality=frame.quality, state=STATES[frame.state], step=frame.step,
                 age=int(frame.age) if frame.age is not None else None,
-                activity="Model inference" if frame.activity == "model" else ACTIONS.get(frame.activity),
+                activity=activity,
                 can_hint=frame.can_hint, hint_status=frame.hint_status,
                 attention=frame.state in ("captcha", "question"),
                 confirmed=frame.state == "completed", visible=frame.visible,

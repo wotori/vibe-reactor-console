@@ -519,6 +519,8 @@ test('the delayed attachment must match the clicked media and permitted origin',
   assert.ok(!saveRequest(sampleURL,'42',{...request,postData:()=>'mediaId=42&action=send'}))
   const target='https://static.romsgames.net/abc123/output.bin?mediaId=42&attach=test%2520file.zip'
   assert.ok(attachment(target,'42'))
+  assert.ok(attachment(target.replace('.zip','.7z'),'42',discURL))
+  assert.ok(!attachment(target.replace('.zip','.7z'),'42',sampleURL))
   for(const invalid of [target+'&other=1',target.replace('static.',''),target.replace('42','43'),
     target.replace('test','..%252Ftest'),target+'.sh',target.replace('static.','user@static.')])
     assert.ok(!attachment(invalid,'42'))

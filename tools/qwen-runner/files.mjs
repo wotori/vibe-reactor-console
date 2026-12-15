@@ -166,7 +166,7 @@ export async function download(folder,s,url,reader,parts=[],model,inspect=false)
   if(delayed && discPage(url)){
     ensureFolder(folder)
     return retryTransfer(signal=>streamDisc(folder,s.files??=[],url,
-      start=>pinnedGet(target,signal,start?{...referer,Range:'bytes='+start+'-'}:referer)),delay,1200000)
+      start=>pinnedGet(target,signal,start?{...referer,Range:'bytes='+start+'-'}:referer),reader.transferProgress),delay,1200000)
   }
   const file=await retryTransfer(signal=>fetchFile(target,delayed?0:4,signal,delayed?'game':false))
   if(delayed)file.url=url

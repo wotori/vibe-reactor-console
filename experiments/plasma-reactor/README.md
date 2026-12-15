@@ -63,7 +63,9 @@ runner in the original build checkout. Rebuild if you move the repository.
 
 The left panel shows the current operation, step, age of the last status, saved
 files and minimum target when known, sources, checked task sections and edits.
-Missing counts appear as `--`. The strip covers up to 48 recent steps, newest
+Missing counts appear as `--`. During large disc transfers the title shows received and expected MiB for
+the currently streaming files. Both numbers can drop as a file finishes and
+another begins. The strip covers up to 48 recent steps, newest
 on the right. Amber indicates errors, yellow indicates downloads and mint marks
 other actions. Read **Files** for the actual saved count. The log lists recent
 steps newest first. Only fresh arrivals pulse the core. An amber breathing ring

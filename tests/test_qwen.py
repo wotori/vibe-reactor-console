@@ -203,6 +203,16 @@ class QwenTests(unittest.TestCase):
         self.assertFalse(duplicate["rows"][0]["fresh"])
         self.assertFalse(duplicate["visible"])
 
+    def test_native_download_heartbeat_is_numeric_and_bounded(self):
+        for current, total, expected in ((7, 31, "Download 7/31 MiB"), ("private", 50, "Download"),
+                                         (31, 3, "Download"), (1, 3073, "Download")):
+            self.status.write_text(json.dumps(dict(status="running", step=5, activity="download",
+                                                   loadedMiB=current, totalMiB=total)))
+            data = StringIO()
+            with patch("devos.qwen.run_directory", return_value=self.root):
+                plasma_pipe("unused", ["poll\n"], data)
+            self.assertEqual(json.loads(data.getvalue())["activity"], expected)
+
     def test_native_manual_checks_and_offline_are_read_only(self):
         for state in ("captcha", "question", "completed", "incomplete"):
             self.status.write_text(json.dumps(dict(status=state, step=5)))

@@ -10,14 +10,15 @@ export function saveRequest(page,media,request) {
     u.origin+u.pathname===page && /^\?download(?:=[01]?)?$/.test(u.search) &&
     request.postData()==='mediaId='+media
 }
-export function attachment(url,media) {
+export function attachment(url,media,page) {
   const u=new URL(url)
   let label=u.searchParams.get('attach')||''
   try {label=decodeURIComponent(label)}catch{return false}
   return u.origin==='https://static.romsgames.net' && !u.username && !u.password &&
     /^\/[a-zA-Z0-9_-]+\/output\.bin$/.test(u.pathname) &&
     !u.hash && u.searchParams.size===2 && u.searchParams.get('mediaId')===media &&
-    /^[^\x00-\x1f\/\\]{1,220}\.zip$/i.test(label)
+    /^[^\x00-\x1f\/\\]{1,220}\.(?:zip|7z)$/i.test(label) &&
+    (/\.zip$/i.test(label) || (gamePage(page)&&page.includes('/playstation-rom-')))
 }
 
 export async function waitForAttachment(reader,url,model) {
@@ -46,7 +47,7 @@ export async function waitForAttachment(reader,url,model) {
         posted=true
         return route.continue()
       }
-      if(posted && req.method()==='GET' && req.isNavigationRequest() && attachment(req.url(),media)){
+      if(posted && req.method()==='GET' && req.isNavigationRequest() && attachment(req.url(),media,url)){
         // Keep browser downloads disabled. Hand the site's request to the bounded HTTPS reader.
         await route.abort()
         deliver(req.url())

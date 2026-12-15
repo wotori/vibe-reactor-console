@@ -31,8 +31,19 @@ const control=randomBytes(16).toString('hex')
 const pauseRequest=join(root,'pause-'+control)
 const reader=new Reader(report)
 const workers=[reader]
+const transfers=new Map()
+let lastProgress=0
+function transferProgress(index,pos,total){
+  if(total)transfers.set(index,{pos,total})
+  else transfers.delete(index)
+  if(Date.now()-lastProgress>=4000 && !workers.some(w=>w.verificationOrigin)){
+    lastProgress=Date.now()
+    report('running')
+  }
+}
 reader.download=(state,url,parts,index=0,inspect=false)=>{
   const worker=workers[index]??=new Reader(report)
+  worker.transferProgress=(pos,total)=>transferProgress(index,pos,total)
   return download(downloads,state,url,worker,parts,model,inspect)
 }
 reader.checkFiles=state=>intact(downloads,state.files)
@@ -45,6 +56,8 @@ function report(name) {
     control,inbox:s?.hints?.inbox,hintStep:s?.hints?.step,hintDecision:s?.hints?.decision,
     hintCount:s?.hints?.count,
     target:s?.requireFiles?s.downloadPlan?.minimum:undefined,
+    loadedMiB:transfers.size?Math.floor([...transfers.values()].reduce((n,t)=>n+t.pos,0)/1048576):undefined,
+    totalMiB:transfers.size?Math.ceil([...transfers.values()].reduce((n,t)=>n+t.total,0)/1048576):undefined,
     activity:reader.activity||undefined}))
   console.log(JSON.stringify(publicData))
 }
