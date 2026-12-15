@@ -21,7 +21,7 @@ from .binding_replay import ReplayBindings
 from .bindings import BindingConfig, BINDING_BY_ID
 
 
-LIVE_ACTIONS = frozenset(("task", "handoff", "handoff-send", "event", "mission-pause", "mission-validate",
+LIVE_ACTIONS = frozenset(("qwen-browser", "task", "handoff", "handoff-send", "event", "mission-pause", "mission-validate",
                           "arena-mode", "data-mode", "record", "terminal-start"))
 
 
@@ -43,6 +43,7 @@ class Runtime:
         self._handoff_states = {}
         self._source_session = uuid.uuid4().hex[:12]
         self.live_snapshot = None
+        self.qwen_feed = None
         self._closed = False
         self._ui_ready = False
         self.settings = SettingsStore(args.config_path, enabled=not args.no_config and not args.replay)
@@ -50,6 +51,10 @@ class Runtime:
         self._settings_retry_at = 0
         try:
             self.reset_hub()
+            if getattr(args, "qwen", None) and not args.replay:
+                from .qwen import Feed, run_directory
+                self.qwen_feed = Feed(run_directory(args.qwen), args.qwen_plasma)
+                session.qwen = self.qwen_feed.snapshot
             if args.asset_manifest:
                 session.asset_manifest_expected = True
                 session.atlas_inspection = self.atlas.request_asset_manifest(args.asset_manifest)
@@ -187,7 +192,10 @@ class Runtime:
         if session.screen_id == "replay" and action in LIVE_ACTIONS and not (action == "record" and self.recorder):
             session.status_message = "Replay is read-only; switch screens to control live services."
             return
-        if action == "terminal-start":
+        if action == "qwen-browser":
+            if self.qwen_feed and session.qwen_visible and not session.stream_view:
+                self.qwen_feed.toggle_browser()
+        elif action == "terminal-start":
             if session.terminal_focused:
                 self.ensure_terminal()
         elif action == "save":
@@ -341,6 +349,8 @@ class Runtime:
         # Managed workers continue draining while menus are open; only Demo pauses.
         if self.arena.mode != "demo" or not paused:
             self.arena.update(dt)
+        if self.qwen_feed:
+            session.qwen = self.qwen_feed.snapshot
         session.arena = self.arena.snapshot()
         self.capture_arena_events()
         self.capture_recorded_arena(session.arena)
@@ -442,6 +452,8 @@ class Runtime:
         if self._closed:
             return
         self._closed = True
+        if self.qwen_feed:
+            self.qwen_feed.close()
         self.persist_settings(force=True)
         self.tasks.close()
         final_arena = self.arena.snapshot()

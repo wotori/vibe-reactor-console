@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.0 — 2026-12-15
+
+- Added a local QwenRunner feed in Agent Arena, including activity, file and verification counters, browser visibility and a reactor driven by observed steps. The optional Plasma bridge sends anonymous step events to loopback.
+- Added the optional Node worker and macOS launchers. Opening the viewer alone never starts inference. Private task text, pages and answers stay out of the feed and the repository. Qwen steps are live only and are not replayed.
+- The worker can resume checkpoints, receive manual browser verification and verify supported public downloads. Completion is the local model’s own evaluation.
+- Validated 518 Python tests, 34 worker tests, wheel packaging and a live terminal attachment.
+
 ## 0.17.0 — 2026-12-10
 
 - Work messages now illuminate individual particles in the reactor’s existing streams. Each highlighted tracer leaves a yellow streak and carries a smaller orbiting spark in both plasma and wireframe views.

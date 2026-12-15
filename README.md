@@ -183,6 +183,18 @@ For a model-free preview:
 python3 dev_console.py --preset duet
 ```
 
+## Watch a local Qwen agent
+
+Open **Qwen.command** on macOS or run `python3 dev_console.py --no-config --qwen`
+to attach to QwenRunner in **3 · Agent Arena**. Add a task path after `--qwen`
+to follow another job. The viewer shows the real step, browser activity, file
+count, review state and recent actions. **Enter** shows or hides the agent's
+Chrome window. Closing the console leaves the worker running.
+
+**Run-Qwen.command** explicitly starts or resumes the default job and opens
+the viewer. The optional worker needs a local model and Node.js. The dashboard
+itself remains Python-only. [Setup, privacy and native GPU pulses](tools/qwen-runner/README.md).
+
 ## Bring your own signals
 
 Generic adapters accept aggregate JSON files, an HTTP(S) endpoint, JSONL files

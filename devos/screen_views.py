@@ -44,6 +44,8 @@ def metric(session, key):
 
 
 def mode_label(session):
+    if getattr(session, "qwen_visible", False):
+        return "QWEN / " + ("HIDDEN" if session.stream_view else session.qwen.quality)
     if getattr(session, "screen_id", None) == "arena" and getattr(session, "arena", None) is not None:
         return session.arena.mode.upper()
     if getattr(session, "screen_id", None) == "replay" and getattr(session, "replay_status", None) is not None:
@@ -301,6 +303,9 @@ def handoffs(renderer, session, rect):
 
 def arena(renderer, session, rows, cols):
     header(renderer, session, rows, cols)
+    if getattr(session, "qwen_visible", False):
+        from .qwen_view import draw
+        return draw(renderer, session, rows, cols)
     for panel_id, rect in panels(session, rows, cols):
         if panel_id.startswith("terminal-"):
             agent_card(renderer, session, rect, panel_id.rsplit("-", 1)[1])

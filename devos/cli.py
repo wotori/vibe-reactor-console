@@ -139,6 +139,10 @@ def parser():
     result.add_argument("--command", dest="terminal_command", type=command_words, metavar="COMMAND",
                         help="open a real terminal running this command, e.g. 'codex' (no shell expansion)")
     result.add_argument("--right-command", type=command_words, metavar="COMMAND", help="command for the independent right Arena terminal")
+    result.add_argument("--qwen", nargs="?", const="~/Desktop/task.txt", metavar="TASK",
+                        help="watch QwenRunner in Arena by task path, without opening the task")
+    result.add_argument("--qwen-plasma", type=int, metavar="PORT",
+                        help="forward anonymous new Qwen steps to a loopback Plasma Reactor")
     result.add_argument("--agents", choices=("demo", "watch", "relay", "mission"), default="demo", help="Arena mode; managed modes require an explicit mission")
     result.add_argument("--mission", metavar="PROMPT", help="explicit managed task prompt; never loaded from a preset")
     result.add_argument("--workspace-left", type=working_directory, metavar="DIR", help="isolated Codex managed working directory")
@@ -204,6 +208,18 @@ def runtime_options(args):
         raise ValueError("--scope-auto-cycle must be between 0.25 and 86400 seconds")
     if args.mission_timeout > 3600:
         raise ValueError("--mission-timeout must be at most 3600 seconds")
+    if args.qwen_plasma is not None and (not args.qwen or not 1 <= args.qwen_plasma <= 65535):
+        raise ValueError("--qwen-plasma requires --qwen and a port in 1..65535")
+    if args.qwen is not None:
+        if not args.qwen.strip() or args.replay or args.mission or args.terminal or args.terminal_command or args.right_command:
+            raise ValueError("--qwen needs a task path and cannot share a replay, mission or startup terminal")
+        if "agents" in explicit and args.agents != "watch":
+            raise ValueError("--qwen uses --agents watch")
+        args.agents = "watch"
+        if "screen" not in explicit:
+            args.screen = "arena"
+        if "data_mode" not in explicit:
+            args.data_mode = "live"
     if args.replay:
         if "project_root" in explicit:
             raise ValueError("--replay cannot be combined with --project-root")
@@ -254,7 +270,7 @@ def main(argv=None):
     command = parser()
     args = command.parse_args(argv)
     if args.integrate:
-        if any((args.terminal, args.terminal_command, args.right_command, args.task, args.mission,
+        if any((args.qwen, args.terminal, args.terminal_command, args.right_command, args.task, args.mission,
                 args.source_file, args.source_url, args.source_stream, args.heart_file, args.record, args.replay, args.asset_manifest)):
             command.error("--integrate is a standalone operation; do not combine it with live actions")
         from .integration import integrate_workspaces

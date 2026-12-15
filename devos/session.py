@@ -85,6 +85,7 @@ class Session:
         self.arcade_viewport_ready = True
         self.lab_binding, self.intensity = lab_binding, intensity
         self.data_mode, self.arena_mode = data_mode, arena_mode
+        self.qwen = None
         self.telemetry = TelemetrySnapshot()
         self.arena = self.replay_status = self.recording_status = self.task_snapshot = None
         self.terminal_slots, self.terminal_slot = (), "left"
@@ -376,6 +377,11 @@ class Session:
         from .commands import search
         return search(self.palette_query)
 
+    @property
+    def qwen_visible(self):
+        return (self.qwen is not None and self.screen_id == "arena" and self.arena_mode == "watch"
+                and not self.terminal_visible and not self.terminal_focused)
+
     def choose_screen(self, screen):
         self.fullscreen_panel = self._fullscreen_restore = None
         self.screen_id = screen
@@ -634,6 +640,9 @@ class Session:
                 self.palette_index = (self.palette_index + (-1 if action == "up" else 1)) % max(1, len(self.palette_commands))
             elif action == "escape":
                 self.palette_open = False
+            return
+        if action == "accept" and self.qwen_visible and not self.menu_open and not self.stream_view:
+            self.pending_actions.append("qwen-browser")
             return
         if action == "terminal-right":
             self.exit_fullscreen()

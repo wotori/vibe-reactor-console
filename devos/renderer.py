@@ -519,6 +519,8 @@ class Renderer:
     def footer(self, session, rows, cols):
         if session.screen_id == "replay" and session.replay_status:
             provenance = "REPLAY / " + ("PLAYING" if session.replay_status.playing else "PAUSED")
+        elif session.qwen_visible:
+            provenance = "QWEN / " + ("HIDDEN" if session.stream_view else session.qwen.quality)
         elif session.screen_id == "arena" and session.arena:
             provenance = session.arena.mode.upper()
         elif session.screen_id == "cockpit":
@@ -530,6 +532,8 @@ class Renderer:
             text = " TERMINAL INPUT | F2 / Ctrl+] dashboard | F3 source | Ctrl+C interrupts child | Tab/arrows go to shell"
         elif session.screen_id == "replay":
             text = " {} | SPACE play [ ] seek , . speed M bookmark }} next | P commands ? help Q quit".format(state)
+        elif session.qwen_visible:
+            text = " {} | P plan  W web  R read  S save  D draft  C check  ! error | Q quit viewer".format(state)
         elif cols < 90:
             text = " {} | 1-8 screens P commands ? help F2 input G visuals Q quit".format(state)
         else:

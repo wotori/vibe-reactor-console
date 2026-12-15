@@ -1,0 +1,96 @@
+# QwenRunner and Agent Arena
+
+QwenRunner is an optional local worker. The Python dashboard runs without Node,
+a model or a browser. Opening the viewer does not launch a task. From the repo
+root, attach to the default task with **Qwen.command** on macOS or use the CLI.
+
+```sh
+python3 dev_console.py --no-config --qwen
+python3 dev_console.py --no-config --qwen /absolute/path/to/request.txt
+```
+
+## Run a job
+
+Use Node.js 22+ and a compatible Qwen model served by llama.cpp at
+`http://127.0.0.1:8080`. It must support `/health`, `/props`, `/tokenize`,
+`/v1/models` and JSON-schema chat completions. Browser actions need Google Chrome
+and an existing installation of playwright-core with WebSocket routing.
+The worker tries Node resolution, then the optional local Codex runtime cache.
+No packages are installed by the viewer or the runner. The dialogs and double-click
+launchers require an interactive macOS desktop.
+
+**Run-Qwen.command** opens the dashboard and explicitly starts or resumes the
+default task, `~/Desktop/task.txt`. A second launch does not take over a running
+job. Start the server separately or set `QWEN_START_COMMAND` to an absolute path
+to your trusted local launcher before using Start.command. The optional fallback
+launcher is `~/Library/Application Support/QwenRunner/start.command`. The runner never
+takes a launcher path from model output.
+
+```sh
+node tools/qwen-runner/run.mjs /absolute/path/to/request.txt
+node tools/qwen-runner/run.mjs --offline /absolute/path/to/request.txt
+node tools/qwen-runner/run.mjs --require-files /absolute/path/to/request.txt
+node tools/qwen-runner/run.mjs --status /absolute/path/to/request.txt
+node tools/qwen-runner/run.mjs --validate /absolute/path/to/request.txt
+node --test tools/qwen-runner/test.mjs
+```
+
+Ctrl+C in the **runner** pauses it. Restart with the same file to resume from
+the last checkpoint. Chrome starts with a fresh profile after a restart. A new
+task text or `--new` archives the previous result and starts over. Offline mode
+persists on resume. Use `--new` to switch back to web browsing. A public search
+query and URLs can be observed by the sites, so use offline mode for inputs
+which must not leave your computer.
+
+## Read the display
+
+The Arena panel reads the latest status and a bounded journal tail twice per
+second. The top tracks activity and the last step. The left column shows actual
+counts and the distribution of recent actions. The reactor responds to the age
+of the latest update. The tape shows the newest actions first. P, W, R, S, D, C
+mean plan, web, read, save, draft and check. An exclamation mark indicates a
+technical error. Checked parts count reviewed chunks of the request, not a
+percentage of work completed.
+
+- **Enter** shows or hides the automation browser. This is disabled in Stream
+  View and Replay. The requested show/hide flag does not establish that Chrome
+  has an open tab. Manual challenges take precedence.
+- **O** selects a pane, **Z** toggles zoom, **F3** switches to terminals.
+  **3** returns to Arena from another screen. **Q** closes the viewer after
+  confirmation. The runner keeps its own lifetime.
+- **LIVE** needs a running process and a fresh status. **STALE** means no update
+  for three minutes. **OFFLINE** indicates a missing worker and **LAST RUN** a
+  terminal status. Missing metrics show `--`.
+- For the optional native GPU view, run
+  `cargo run --locked -p plasma-reactor -- --listen 8765` separately and start
+  the viewer with `--qwen --qwen-plasma 8765`. The viewer sends the latest new
+  step per poll to the IPv4 loopback listener. Each message contains a hashed
+  event ID, a fixed action label, a type and a live badge. No historical backfill,
+  prompt text, URLs, paths, or credentials are sent. Delivery is best effort.
+
+## Local records and limits
+
+The task path selects a private directory under
+`~/Library/Application Support/QwenRunner/` by the first 20 hex digits of the
+SHA-256 of its absolute UTF-8 path. The Arena feed reads only `status.json`,
+`progress.jsonl`, `running.pid` and `view.mode`. The technical journal can reveal
+timing, counts and categories of work. Stream View hides the dashboard details
+but does not close other windows or stop a separately enabled Plasma bridge.
+Qwen activity is not part of recorded Arena transcripts or replay.
+
+The worker stores private drafts, source excerpts, model notes and progress in
+`checkpoint.json`. Local records are not encrypted. Do not commit them.
+**Result.command** opens the result or partial answer. **Verification.command**
+opens the model's own report. A completed run needs both a check against each
+part of the request and a final model confirmation. A match against a captured
+quotation or file hash does not independently establish factual accuracy.
+
+**Downloads.command** opens the separate downloads directory. If downloads are
+mandatory, use `--require-files`. The runner allows supported public document
+and media formats from direct HTTPS links, up to 64 MiB per file and 512 MiB
+per run. It does not run files, reuse personal cookies, overwrite existing files,
+or automate solving CAPTCHAs. File signatures and checksums do not establish
+that downloaded data is safe. Only supported manual verification endpoints
+temporarily allow POST. Sites may still cause side effects on GET. No shell,
+disk management, credentials, payments or arbitrary filesystem tools are given
+to the model. Use only on tasks and sites you are authorized to access.

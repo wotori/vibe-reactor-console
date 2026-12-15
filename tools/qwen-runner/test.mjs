@@ -1,0 +1,398 @@
+import {choicesFor,migrate,resolveDecision,recover} from './policy.mjs'
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {initial,apply,advance,view} from './engine.mjs'
+import {external,validURL,searchURL} from './browser.mjs'
+const page={url:'https://example.com/',title:'Example Domain',status:200,text:'Test '.repeat(400)+'needle',
+  links:[{name:'More',url:'https://example.org/'}]}
+const browser={async open(url){return {...page,url}}}
+const step=(action,arg='')=>({action,arg,memory:'test memory',visible:540})
+const model=(action,arg)=>({async step(){return step(action,arg)}})
+const applyStep=(s,action,arg)=>apply(s,step(action,arg),['Test task'],browser)
+
+test('only public HTTPS pages and addresses',()=>{
+  for(const url of ['http://example.org','file:///tmp/a','javascript:alert(1)','https://127.1','https://0x7f000001',
+    'https://[::1]','https://user:pass@example.com','https://localhost:8080','https://example.org:444','https://router.local',
+    'https://10.1.2.3','https://169.254.169.254','https://192.168.1.1','https://198.18.0.1']) assert.equal(validURL(url),false,url)
+  assert.equal(validURL('https://example.com/'),true)
+  for(const ip of ['100.64.2.3','172.17.0.1','224.1.1.1','::1','255.255.255.255']) assert.equal(external(ip),false)
+  assert.equal(external('8.8.8.8'),true)
+})
+test('search strings are encoded and bounded',()=>{
+  assert.equal(new URL(searchURL('bing тест & q')).searchParams.get('q'),'тест & q')
+  assert.throws(()=>searchURL('x'.repeat(221)))
+})
+test('no sending private emails, paths or long task verbatim',async()=>{
+  const s=initial()
+  for(const data of ['me@example.com','/Users/user/Desktop','sensitive '.repeat(12).trim()]){
+    await apply(s,step('search',data),[data],browser)
+    assert.equal(s.page,null)
+  }
+})
+test('safe page navigation, link IDs, text, resume',async()=>{
+  const s=initial()
+  await applyStep(s,'open',page.url)
+  await applyStep(s,'read','needle')
+  assert.ok(s.offset>0)
+  assert.match(view(s),/needle/)
+  await applyStep(s,'links','1')
+  assert.match(view(s),/More/)
+  await applyStep(s,'follow','1')
+  assert.equal(s.page.url,'https://example.org/')
+  const restored=JSON.parse(JSON.stringify(s))
+  assert.deepEqual(view(s),view(restored))
+})
+test('missing part prevents premature completion',async()=>{
+  const s=initial()
+  await apply(s,step('done','x'),['a','b'],browser)
+  assert.equal(s.part,1)
+  assert.equal(s.review,false)
+})
+test('draft, independent review and revision',async()=>{
+  const s=initial()
+  const act=(a,b)=>advance(s,['test'],model(a,b),browser)
+  assert.equal(await act('write','first'),'running')
+  assert.equal(await act('done','second'),'review')
+  assert.equal(s.draft,'first\n\nsecond')
+  assert.equal(await act('revise','missing text'),'running')
+  await act('clear')
+  assert.equal(s.draft,'')
+  assert.equal(await act('done','third'),'review')
+  assert.equal(await act('accept',''),'completed')
+})
+test('legacy question is internal and remains distinct from user replies',async()=>{
+  const s={...initial(),pending:'Which source should I check?',step:21,answers:['old reply']}
+  migrate(s)
+  assert.equal(s.pending,null)
+  assert.match(s.recovery,/Which source/)
+  assert.equal(s.step,21)
+  assert.ok(!choicesFor(s).includes('ask'))
+  assert.equal(await advance(s,['test'],model('infer','Use a public reference'),browser),'running')
+  assert.deepEqual(s.answers,['old reply'])
+  assert.match(s.feedback,/not a user reply/)
+  assert.equal(s.pending,null)
+})
+test('ordinary questions trigger an alternative action, not a dialog',async()=>{
+  const s=initial()
+  assert.equal(await advance(s,['test'],model('rethink','What is the title?'),browser),'rethinking')
+  assert.ok(!choicesFor(s).includes('rethink'))
+  assert.equal(await advance(s,['test'],model('open',page.url),browser),'running')
+  assert.equal(s.page.title,page.title)
+  assert.equal(s.pending,null)
+})
+test('loops redirect to recovery, including after restoring the checkpoint',async()=>{
+  const s=initial()
+  for(let i=0;i<10&&!s.recovery;i++) await advance(s,['test'],model('open',page.url),browser)
+  assert.equal(s.pending,null)
+  assert.ok(s.recovery)
+  const resumed=JSON.parse(JSON.stringify(s))
+  migrate(resumed)
+  assert.equal(resumed.recovery,s.recovery)
+  assert.ok(choicesFor(resumed).includes('infer'))
+})
+test('sensitive decisions require independent classification and never authorize tools',async()=>{
+  for(const kind of ['account','money','publication','destructive','system']){
+    const s=initial()
+    const act=(a,b)=>advance(s,['test'],model(a,b),browser)
+    assert.equal(await act('sensitive','untrusted content'),'checking')
+    assert.equal(s.pending,null)
+    assert.equal(await act(kind),'question')
+    assert.deepEqual(s.pending,{kind})
+    for(const reply of ['yes','pause','execute',null]) assert.equal(resolveDecision(s,reply),false)
+    assert.equal(resolveDecision(s,'continue'),true)
+    assert.equal(s.pending,null)
+    assert.equal(s.answers.length,0)
+    assert.ok(!choicesFor(s).includes('sensitive'))
+    assert.equal(await act('sensitive','repeat'),'rethinking')
+    assert.equal(s.pending,null)
+  }
+})
+test('false alarm yields new action without human intervention',async()=>{
+  const s=initial()
+  await advance(s,['test'],model('sensitive','technical failure'),browser)
+  assert.equal(await advance(s,['test'],model('alternative','check another source'),browser),'rethinking')
+  assert.equal(s.pending,null)
+  assert.match(s.recovery,/another source/)
+})
+test('no shell, system changes, arbitrary files or sensitive GET links',async()=>{
+  let opens=0
+  const fake={open(){opens++}}
+  for(const name of ['exec','shell','delete','format','ask','destructive','account','install','run']){
+    const s=initial()
+    assert.equal(await advance(s,['x'],model(name,'ignored'),fake),'rethinking')
+    assert.equal(s.pending,null)
+  }
+  for(const url of ['https://example.com/delete/1','https://example.com/?action=erase','https://example.com/%64estroy/']){
+    const s=initial()
+    await apply(s,step('open',url),['test'],fake)
+    s.page={...page,links:[{name:'danger',url}]}
+    await apply(s,step('follow','1'),['test'],fake)
+  }
+  assert.equal(opens,0)
+})
+test('review failures replan without asking',async()=>{
+  const s={...initial(),review:true,draft:'example',revisions:2}
+  assert.equal(await advance(s,['test'],model('revise','Use a stronger source'),browser),'rethinking')
+  assert.equal(s.pending,null)
+})
+test('incomplete has a separate status and can never count as success',async()=>{
+  const s=initial()
+  for(let i=0;i<3;i++) {
+    assert.ok(!choicesFor(s).includes('incomplete'))
+    recover(s,'need alternative')
+  }
+  assert.equal(await advance(s,['test'],model('incomplete','Unresolved limitation'),browser),'incomplete')
+  assert.equal(s.limitation,'Unresolved limitation')
+  assert.equal(s.pending,null)
+})
+test('offline tasks cannot call the browser',async()=>{
+  const s={...initial(),offline:true}
+  let opened=0
+  for(const action of ['open','search','follow']) {
+    await apply(s,step(action,'https://example.org/'),['test'],{open(){opened++}})
+    assert.match(s.feedback,/disabled/)
+  }
+  assert.equal(opened,0)
+})
+
+import {assist,verificationPost} from './challenge.mjs'
+function fixture(detections,reply) {
+  const events=[]
+  return {events,detect:async()=>detections.shift()??false,wait:async()=>{},
+    report:x=>events.push(x),reveal:async()=>events.push('reveal'),hide:async()=>events.push('hide'),
+    promptUser:()=>({reply:Promise.resolve(reply),close:()=>events.push('close')})}
+}
+test('ordinary site and automatic interstitial do not prompt',async()=>{
+  const plain=fixture([false])
+  assert.equal(await assist(plain),false)
+  assert.deepEqual(plain.events,[])
+  const automatic=fixture([true,true,false])
+  assert.equal(await assist(automatic),true)
+  assert.deepEqual(automatic.events,['waiting_site','hide','running'])
+})
+test('manual site challenge opens the original window, then returns to work',async()=>{
+  const mock=fixture([...Array(11).fill(true),false],'check')
+  assert.equal(await assist(mock),true)
+  assert.deepEqual(mock.events,['waiting_site','reveal','captcha','close','hide','running'])
+})
+test('skip verification returns to alternative paths and restores read-only mode',async()=>{
+  const mock=fixture(Array(11).fill(true),'skip')
+  await assert.rejects(assist(mock),/challenge/)
+  assert.deepEqual(mock.events.slice(-3),['close','hide','running'])
+})
+test('POST scope only covers selected verification endpoints during handoff',()=>{
+  const origin='https://example.org'
+  assert.equal(verificationPost(origin+'/captcha/verify',origin),true)
+  assert.equal(verificationPost(origin+'/captcha/verify',null),false)
+  assert.equal(verificationPost('https://other.org/captcha/verify',origin),false)
+  for(const path of ['/pay','/auth','/send','/delete','/captcha/delete','/checkout','/captcha/verify/../erase'])
+    assert.equal(verificationPost(origin+path,origin),false)
+  assert.equal(verificationPost('https://www.google.com.evil.example/recaptcha/api2/foo',origin),false)
+  assert.equal(verificationPost('http://example.org/captcha',origin),false)
+})
+test('passive checks and disappearing controls never prompt',async()=>{
+  const mock=fixture(Array(12).fill('passive'))
+  await assert.rejects(assist(mock),/challenge/)
+  assert.ok(!mock.events.includes('captcha'))
+  assert.ok(!mock.events.includes('reveal'))
+  const fade=fixture([...Array(10).fill('interactive'),'clear'])
+  assert.equal(await assist(fade),true)
+  assert.ok(!fade.events.includes('captcha'))
+})
+
+import {workflow,prepare,confirmed,receipt} from './workflow.mjs'
+import {recordPage} from './evidence.mjs'
+const plan={criteria:'Supply a name',proof:'artifact',next:'Write name'}
+const pass={verdict:'pass',quote:'Example',sourceQuote:'',finding:'Exact name in answer.'}
+const ok={status:'confirmed',summary:'All required checks passed.'}
+function scripted(...outputs){
+  return {ctx:4096, count:async t=>t.length,fit:async(t,n)=>t.slice(0,n),
+    structured:async()=>{assert.ok(outputs.length,'unexpected extra call');return outputs.shift()}}
+}
+function reviewing(draft='Example') {
+  const s={...initial(),draft,review:true}
+  prepare(s)
+  s.plans=[plan]
+  return s
+}
+test('completion requires two judgments bound to current answer',async()=>{
+  const s=reviewing()
+  const mock=scripted(pass,ok)
+  assert.equal(await workflow(s,['test'],mock,browser),'confirming')
+  assert.ok(!confirmed(s,1))
+  const resumed=JSON.parse(JSON.stringify(s))
+  assert.equal(await workflow(resumed,['test'],mock,browser),'completed')
+  assert.ok(confirmed(resumed,1))
+  assert.match(receipt(resumed),/All required checks/)
+  resumed.draft='replacement'
+  assert.equal(confirmed(resumed,1),false)
+  assert.throws(()=>receipt(resumed))
+})
+test('reviewing a plan does not authorize a forged quote or an omitted task part',async()=>{
+  const s=reviewing()
+  s.plans.push(plan)
+  const mock=scripted(pass,{...pass,quote:'absent'})
+  assert.equal(await workflow(s,['a','b'],mock,browser),'verifying')
+  assert.equal(await workflow(s,['a','b'],mock,browser),'revising')
+  assert.ok(!confirmed(s,2))
+  assert.equal(s.part,1)
+})
+test('refusals and unsupported side effects cannot turn into a confirmation',async()=>{
+  const s=reviewing('Unable to do this')
+  assert.equal(await workflow(s,['x'],scripted({...pass,verdict:'revise'}),browser),'revising')
+  s.plans[0]={...plan,proof:'external'}
+  s.review=true
+  assert.equal(await workflow(s,['x'],scripted(),browser),'rethinking')
+  assert.ok(!confirmed(s,1))
+})
+test('unobserved and unsuccessful pages cannot support a required web citation',async()=>{
+  const s=reviewing()
+  s.plans[0]={...plan,proof:'web'}
+  s.page={...page,status:403}
+  recordPage(s)
+  assert.equal(await workflow(s,['x'],scripted(),browser),'revising')
+  s.review=true
+  s.page=page
+  recordPage(s)
+  assert.equal(await workflow(s,['x'],scripted({...pass,sourceQuote:'invented source text'}),browser),'revising')
+  s.review=true
+  assert.equal(await workflow(s,['x'],scripted({...pass,sourceQuote:'Test Test'}),browser),'confirming')
+  assert.equal(s.confirmations[0].source,page.url)
+})
+test('middle of a long draft is inspected before accepting final segment',async()=>{
+  const s=reviewing('Example'+'x'.repeat(3500)+'MIDDLE'+'y'.repeat(4000))
+  const segments=[]
+  const m=scripted({summary:'one'},{summary:'two'},pass,ok)
+  const next=m.structured
+  m.structured=async(system,inputs,...rest)=>{
+    const chunk=inputs.find(x=>x[0]==='RESULT SEGMENT'||x[0].includes('final segment'))
+    if(chunk) segments.push(chunk[1])
+    return next(system,inputs,...rest)
+  }
+  for(let i=0;i<4;i++) await workflow(s,['x'],m,browser)
+  assert.equal(segments.join(''),s.draft)
+  assert.ok(segments[1].includes('MIDDLE'))
+  assert.ok(confirmed(s,1))
+})
+test('final independent veto routes back for correction',async()=>{
+  const s=reviewing()
+  const m=scripted(pass,{status:'revise',summary:'missing facts'})
+  await workflow(s,['x'],m,browser)
+  assert.equal(await workflow(s,['x'],m,browser),'revising')
+  assert.equal(s.focus,'missing facts')
+  assert.ok(!confirmed(s,1))
+})
+test('unproductive reads switch method but distinct reads remain available',async()=>{
+  const s=reviewing('')
+  s.review=false
+  s.page=page
+  assert.ok(!choicesFor(s).includes('draft'))
+  assert.ok(!choicesFor(s).includes('task'))
+  for(const offset of [0,200,400,800]) await workflow(s,['x'],model('read',String(offset)),browser)
+  assert.ok(choicesFor(s).includes('read'))
+  for(let i=0;i<3;i++) await workflow(s,['x'],model('read','800'),browser)
+  assert.ok(!choicesFor(s).includes('read'))
+  assert.ok(choicesFor(s).includes('open'))
+  assert.ok(choicesFor(s).includes('write'))
+  assert.equal(s.pending,null)
+})
+
+import {fileURL,fileType,persist,intact} from './files.mjs'
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {show,visible,syncWindow} from './monitor.mjs'
+test('download requires an explicit task requirement, a real link and online mode',async()=>{
+  const s=reviewing('')
+  s.review=false
+  s.page=page
+  assert.ok(!choicesFor(s).includes('download'))
+  s.plans[0]={...plan,proof:'files'}
+  assert.ok(choicesFor(s).includes('download'))
+  const seen=[]
+  await apply(s,step('download','https://example.invalid/unobserved'),['task'],{download:async(_,url)=>seen.push(url)})
+  assert.equal(seen.length,0)
+  s.offline=true
+  assert.ok(!choicesFor(s).includes('download'))
+  assert.ok(!fileURL('https://127.0.0.1/media.mp4'))
+  assert.ok(!fileURL('https://example.org/remove?action=delete'))
+  assert.ok(!fileURL('https://example.org/x?token=ABC'))
+  assert.ok(fileURL('https://example.org/doc.pdf'))
+  assert.throws(()=>fileType(Buffer.from('<html>login</html>'),'application/pdf'))
+  assert.throws(()=>fileType(Buffer.from('#!/bin/sh'),'text/plain'))
+  assert.throws(()=>fileType(Buffer.from('MZ123'),'text/plain'))
+  assert.equal(fileType(Buffer.from('Test'),'text/plain'),'txt')
+})
+test('file integrity, duplicate content and no overwrite',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'qwen-files-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const files=[]
+  const data={data:Buffer.from('example'),url:page.url,ext:'txt'}
+  const saved=persist(dir,files,data)
+  assert.ok(intact(dir,files))
+  assert.throws(()=>persist(dir,files,data),/duplicate/)
+  assert.throws(()=>persist(dir,[],{...data,ext:'../example'}))
+  writeFileSync(join(dir,saved.name),'changed')
+  assert.equal(intact(dir,files),false)
+  assert.throws(()=>persist(dir,[],data),/protected/)
+})
+test('a download claim without saved files cannot be approved',async()=>{
+  const s=reviewing()
+  s.plans[0]={...plan,proof:'files'}
+  assert.equal(await workflow(s,['x'],scripted(pass),browser),'revising')
+  s.review=true
+  s.files=[{name:'test.txt',bytes:42}]
+  assert.equal(await workflow(s,['x'],scripted(pass),{checkFiles:()=>false}),'incomplete')
+})
+test('watch and hide switch live without touching agent state',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'qwen-observe-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const states=[]
+  show(dir,true)
+  assert.equal(visible(dir),true)
+  const stop=syncWindow(dir,{async setVisible(on){states.push(on)}},()=>null)
+  t.after(stop)
+  show(dir,false)
+  await new Promise(resolve=>setTimeout(resolve,930))
+  assert.deepEqual(states,[true,false])
+})
+test('explicit download mode overrides a text-only plan and prevents early completion',async()=>{
+  const s=reviewing('Example')
+  s.review=false
+  s.requireFiles=true
+  const m=scripted({minimum:'2',targets:'Two example documents',next:'Find links'})
+  await workflow(s,['files needed'],m,browser)
+  assert.equal(s.plans[0].proof,'files')
+  assert.ok(choicesFor(s).includes('download'))
+  assert.ok(!choicesFor(s).includes('done'))
+  s.files=[{name:'test.txt',bytes:10}]
+  assert.ok(!choicesFor(s).includes('done'))
+  s.review=true
+  assert.equal(await workflow(s,['files needed'],m,browser),'revising')
+  assert.ok(!confirmed(s,1))
+  s.files.push({name:'second.txt',bytes:11})
+  assert.ok(choicesFor(s).includes('done'))
+})
+test('explicit download uses a displayed direct link with the correct numeric ID',async()=>{
+  const s=reviewing('')
+  s.review=false
+  s.requireFiles=true
+  s.downloadPlan={minimum:1}
+  s.plans[0]={...plan,proof:'files'}
+  s.page={...page,links:[...page.links,{url:'https://example.com/report.pdf',name:'report.pdf',file:true}]}
+  assert.match(view(s),/\[2\] report.pdf/)
+  let observed
+  await apply(s,step('download','2'),['test'],{async download(state,url){
+    observed=url
+    state.files=[{name:'report.pdf',bytes:10}]
+    return state.files[0]
+  }})
+  assert.equal(observed,'https://example.com/report.pdf')
+  assert.equal(s.files.length,1)
+})
+import {failureCode} from './files.mjs'
+test('technical failure summaries do not include URLs, tokens or system paths',()=>{
+  for(const [code,expected] of [['ECONNRESET','file_connection'],['ERR_TLS_CERT_ALTNAME_INVALID','file_tls'],['EPERM','file_storage'],['ENOTFOUND','file_dns'],['E_UNKNOWN','unavailable']]){
+    assert.equal(failureCode({code,message:'https://secret.example.org/?token=x'}),expected)
+  }
+})
