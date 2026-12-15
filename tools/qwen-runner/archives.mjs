@@ -2,7 +2,7 @@
 // sealed. A crash may leave a private partial, never a published short file.
 import {openSync,closeSync,readSync,writeSync,fstatSync,constants,lstatSync,linkSync,unlinkSync} from 'node:fs'
 import {join} from 'node:path'
-import {createHash} from 'node:crypto'
+import {createHash,randomBytes} from 'node:crypto'
 import {crc32} from 'node:zlib'
 import {gamePage,zipEnvelope} from './delayed.mjs'
 
@@ -136,9 +136,17 @@ async function* ranges(request,start,total,tag) {
 
 export async function streamDisc(folder,files,url,request,progress,chooseRanges) {
   if(!discPage(url))throw Error('protected')
-  const part=join(folder,'.'+digest(url)+'.part')
-  const fd=openSync(part,constants.O_RDWR|constants.O_CREAT|constants.O_NOFOLLOW|constants.O_NONBLOCK,0o600)
-  let discard=false
+  return streamArchive(folder,files,url,request,progress,chooseRanges)
+}
+
+// Form downloads are one-shot and may never be resumed with old tokens.
+export function streamFormZip(folder,files,url,request,progress){
+  return streamArchive(folder,files,url,request,progress,null,true)
+}
+async function streamArchive(folder,files,url,request,progress,chooseRanges,form=false){
+  const part=join(folder,'.'+(form?randomBytes(16).toString('hex')+'.zip':digest(url))+'.part')
+  const fd=openSync(part,constants.O_RDWR|constants.O_CREAT|(form?constants.O_EXCL:0)|constants.O_NOFOLLOW|constants.O_NONBLOCK,0o600)
+  let discard=form
   try{
     const stat=fstatSync(fd)
     if(!stat.isFile()||stat.nlink!==1||stat.mode&0o077||stat.size>discLimit)throw Error('protected')
@@ -176,6 +184,7 @@ export async function streamDisc(folder,files,url,request,progress,chooseRanges)
       if((!split&&!response.complete)||pos!==total||fstatSync(fd).size!==total)throw Error('file_size')
       discard=true
       const ext=archiveType(fd,total)
+      if(form && ext!=='zip')throw Error('file_type')
       const sha=diskHash(part,total)
       if(files.some(f=>f.sha===sha))throw Error('duplicate')
       if(used()+total>cap)throw Error('file_size')
@@ -185,6 +194,7 @@ export async function streamDisc(folder,files,url,request,progress,chooseRanges)
         if(e.code!=='EEXIST'||!lstatSync(path).isFile()||diskHash(path,total)!==sha)throw Error('protected')
       }
       const record={name,sha,bytes:total,url}
+      if(form)record.formZip=true
       files.push(record)
       return record
     }finally{response.destroy()}

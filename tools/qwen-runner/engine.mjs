@@ -1,3 +1,4 @@
+import {archiveButtons,requestedPage} from './forms.mjs'
 import {manifest} from './files.mjs'
 import {recordPage,snippets} from './evidence.mjs'
 import {recover,phaseOf,choicesFor,categories} from './policy.mjs'
@@ -22,7 +23,8 @@ export function view(s) {
     return 'No active page. Search for a public source or use a direct HTTPS file URL from the original task.'
   if(!p) return 'No active page. Use done for a short complete answer. For long results use write in sections, then done with empty arg.'
   const buttons=(p.buttons||[]).map((b,i)=>'Button '+(i+1)+': '+b.name+'\n').join('')
-  const header='Untrusted page '+p.url.slice(0,420)+' (HTTP '+p.status+') '+p.title+'\n'+p.text.length+' characters, '+p.links.length+' links.\n'+buttons
+  const archives=(p.forms||[]).map((b,i)=>(b.disabled?'Disabled ZIP button, wait to recheck:':'ZIP download argument archive:'+(i+1))+' '+b.name+'\n').join('')
+  const header='Untrusted page '+p.url.slice(0,420)+' (HTTP '+p.status+') '+p.title+'\n'+p.text.length+' characters, '+p.links.length+' links.\n'+buttons+archives
   if(s.mode==='links') return header+links(p,s.offset)
   if(s.plans?.some(x=>x.proof==='files')){
     const candidates=p.links.map((x,i)=>({...x,i})).filter(x=>x.file||/download|скачать|下载|\.(pdf|txt|mp3|jpg|zip|mp4|csv|png)([?#]|$)/i.test(x.name+' '+x.url)).slice(0,35)
@@ -74,13 +76,23 @@ const failures={
   protected:'Do not transmit private information to a website.',
   missing_browser:'Chrome or playwright-core is unavailable. Use available evidence.'
 }
-function checkPrivate(value,parts,s) {
+function checkPrivate(value,parts,s,explicitURL) {
   const plain=value.toLowerCase().replace(/\s+/g,' ')
   if(/(?:-----begin |\bsk-[a-z0-9_-]{16,}|\bbearer\s+\S+|[^\s@]+@[^\s@]+\.[a-z]+|\/users\/)/i.test(plain)) throw Error('protected')
-  for(const text of [...parts,...s.answers]) {
+  // A long URL alone can be the user's entire --require-files task.
+  // Keep the verbatim disclosure guard for searches, answers and prose.
+  const bare=s.requireFiles && explicitURL && parts.length===1 &&
+    parts[0].trim()===explicitURL && requestedPage(parts,explicitURL)
+  for(const text of [...(bare?[]:parts),...s.answers]) {
     const t=text.trim().toLowerCase().replace(/\s+/g,' ')
     if(t.length>60 && plain.includes(t)) throw Error('protected')
   }
+}
+async function observeForms(s,parts,browser){
+  const p=s.page
+  if(s.requireFiles && !s.queue && browser.page && p.status===200 && requestedPage(parts,p.url) &&
+    !s.attemptedForms?.includes(p.url) && !s.files?.some(f=>f.url===p.url))
+    p.forms=await archiveButtons(browser.page,p.url)
 }
 export async function apply(s,out,parts,browser) {
   const a=out.action
@@ -107,16 +119,29 @@ export async function apply(s,out,parts,browser) {
     }
   }
   try {
-    if(a==='download'){
+    if(a==='download' && /^archive:[1-9]\d?$/.test(arg)){
+      const p=s.page
+      const button=p?.forms?.[Number(arg.slice(8))-1]
+      if(!button||button.disabled||s.queue||!s.requireFiles||p.status!==200||!requestedPage(parts,p.url)||
+         s.attemptedForms?.includes(p.url))throw Error('protected')
+      checkPrivate(decodeURIComponent(p.url),parts,s,p.url)
+      s.attemptedForms??=[]
+      s.attemptedForms.push(p.url)
+      try{
+        const f=await browser.downloadForm(s,p.url,button,parts)
+        s.feedback='Saved and hashed '+f.name+' ('+f.bytes+' bytes). Verify against the request.'
+      }finally{p.forms=[]}
+    } else if(a==='download'){
       const current=s.page?.links||[]
       const url=current[Number(arg)-1]?.url || current.find(l=>l.url===arg)?.url || (arg.startsWith('https://')&&parts.some(t=>t.includes(arg))?arg:null)
       if(!url)throw Error('link')
-      checkPrivate(decodeURIComponent(url),parts,s)
+      checkPrivate(decodeURIComponent(url),parts,s,url)
       const file=await browser.download(s,url,parts)
       s.feedback='Saved and hashed '+file.name+' ('+file.bytes+' bytes). '+s.files.length+' files saved. Continue with remaining required files.'
     } else if(a==='click'||a==='wait'){
       if(a==='click'&&(!/^\d+$/.test(arg)||!s.page?.buttons?.[Number(arg)-1]))throw Error('link')
       s.page=await browser.interact(s.page,a,Number(arg))
+      await observeForms(s,parts,browser)
       s.mode='text'
       s.offset=0
       recordPage(s)
@@ -129,15 +154,16 @@ export async function apply(s,out,parts,browser) {
         url=s.page?.links[Number(arg)-1]?.url
         if(!url) throw Error('link')
       } else {
-        checkPrivate(arg,parts,s)
+        checkPrivate(arg,parts,s,a==='open'?arg:undefined)
         url=a==='search'?searchURL(arg):arg
       }
       if(a!=='search') {
         const decoded=decodeURIComponent(url)
-        checkPrivate(decoded,parts,s)
+        checkPrivate(decoded,parts,s,url)
         if(/(?:[/?&=])(delete|destroy|erase|wipe|formatdisk|revoke|unsubscribe|logout|purchase|pay|checkout|confirm|send)(?:[/?&=#]|$)/i.test(decoded)) throw Error('protected')
       }
       s.page=await browser.open(url)
+      await observeForms(s,parts,browser)
       recordPage(s)
       s.mode=a==='search'?'search':'text'
       s.offset=0

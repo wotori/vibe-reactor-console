@@ -95,7 +95,7 @@ export class Model {
       system+='\nRequired downloads: '+s.downloadPlan.targets.slice(0,750)+' Saved: '+(s.files?.length||0)+' of at least '+s.downloadPlan.minimum+'.'
     }
     if(!review && !s.candidate && !s.offline && s.plans?.some(x=>x.proof==='files')) {
-      system+=' If a page offers numbered buttons, click takes a button number. wait takes 3 or 10 seconds and refreshes the observation, useful for timers. A button destination appears as a new link to inspect or download. Do not repeat a click while waiting. Some explicitly requested pages have an approved attachment tool through download with their original URL.'
+      system+=' If a page offers numbered buttons, click takes a button number. wait takes 3 or 10 seconds and refreshes the observation, useful for timers. A button destination appears as a new link to inspect or download. Do not repeat a click while waiting. If the page lists an exact matching ZIP download argument archive:N, use download with that argument. Some explicitly requested pages have an approved attachment tool through download with their original URL.'
     }
     if(s.skipSensitive) system+=' All sensitive steps are forbidden. Proceed without them. Never claim they were performed.'
     const part=parts[s.part] ?? parts[0]

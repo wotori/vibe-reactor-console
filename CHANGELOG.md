@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.0 — 2026-12-15
+
+- QwenRunner can choose a visible ZIP download button on an explicitly requested page in a list or a --require-files task. If the button is disabled the model can wait or inspect other links. It still reviews the staged result for each list entry.
+- Support is limited to simple same-origin public archive forms with no user input. No cookies are sent. One temporary redirect can return to the same endpoint. Form data and temporary URLs stay out of task state. One-shot ZIP transfers use the existing archive limits and start over after interruption.
+
 ## 0.23.1 — 2026-12-15
 
 - When an attachment is missing, QwenRunner stops offering the same attachment, stale buttons and waits for that page during the pass. Distinct observed links remain available. Later navigation errors preserve the missing-file diagnosis in the partial report. Explicit resume can check again.

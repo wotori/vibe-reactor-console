@@ -834,3 +834,143 @@ test('parallel resumption commits ranges in order and rejects a changed entity',
   const f=await streamDisc(dir,files,discURL,request,null,()=>true)
   assert.deepEqual(readFileSync(join(dir,f.name)),data)
 })
+
+import {archiveForm,archiveButtons,downloadRedirect} from './forms.mjs'
+import {streamFormZip} from './archives.mjs'
+import {downloadForm} from './files.mjs'
+
+const formLabel='Download Public data (2026).zip'
+const formEndpoint='https://papers.example.org/download/file'
+const formFixture={endpoint:formEndpoint,label:formLabel,fields:[
+  ['id','hidden','134'],['download','submit',formLabel],['nonce','hidden','temporary_value']
+]}
+test('explicit ZIP form is bound to its page, purpose, archive ID and exact field types',async()=>{
+  const form=archiveForm(listURL,formFixture)
+  assert.equal(new URLSearchParams(form.body).get('download'),formLabel)
+  for(const endpoint of ['https://other.example.org/download',formEndpoint+'?action=delete',
+      formEndpoint+'/../remove',formEndpoint+'#submit','https://papers.example.org/pay','http://papers.example.org/download'])
+    assert.equal(archiveForm(listURL,{...formFixture,endpoint}),undefined)
+  const [id,submit,token]=formFixture.fields
+  for(const fields of [[id,id,submit],[id,token],[id,submit,['email','text','hello']], [id,submit,['pass','password','secretvalue']],
+      [id,submit,['file','file','data']],[id,submit,['nonce','hidden','a&b=upload']], [id,submit,token,token],
+      [['id','hidden','0&order=true'],submit],[id,['download','submit','something else']]])
+    assert.equal(archiveForm(listURL,{...formFixture,fields}),undefined)
+  for(const label of ['Buy data.zip','Download data.exe','Download ../x.zip','Download data.zip\n','Download and install x.zip'])
+    assert.equal(archiveForm(listURL,{...formFixture,label,fields:[id,['download','submit',label]]}),undefined)
+  const changed=archiveForm(listURL,{...formFixture,fields:[['id','hidden','145'],submit]})
+  assert.notEqual(changed.key,form.key)
+  const page={locator:()=>({count:async()=>1,nth:()=>({evaluate:async()=>formFixture})})}
+  const buttons=await archiveButtons(page,listURL)
+  assert.deepEqual(buttons,[{name:formLabel,index:0,key:form.key}])
+  assert.ok(!JSON.stringify(buttons).includes('temporary_value'))
+})
+test('temporary redirect can only return to the same HTTPS download endpoint',()=>{
+  assert.equal(downloadRedirect(formEndpoint,'?token=temporary_value'),formEndpoint+'?token=temporary_value')
+  for(const location of ['https://other.example.org/download/file?token=temporary_value',
+    '/purchase?token=temporary_value','http://papers.example.org/download/file?token=temporary_value',
+    '?token=temporary_value&x=upload','?token=temporary_value&token=duplicate','?auth=temporary_value',
+    'https://user@papers.example.org/download/file?token=temporary_value','?token=temporary_value#x',undefined])
+    assert.throws(()=>downloadRedirect(formEndpoint,location),/protected/)
+})
+test('a model-selected archive requires verification and cannot submit from a linked page',async()=>{
+  const s=listState(),urls=[listURL],button={index:0,name:formLabel}
+  const b={open:async url=>({...page,url,forms:[button]}),
+    downloadForm:async(state,url,item)=>{
+      assert.equal(url,listURL)
+      assert.equal(item,button)
+      return {formZip:true,bytes:123,name:'fixture.zip',sha:'hash',url}
+    },checkFiles:()=>true}
+  const m=listModel('download','open','archive:1','accept')
+  for(let i=0;i<3;i++)await listStep(s,urls,m,b)
+  assert.equal(s.files?.length||0,0)
+  assert.equal(s.queue.current.candidate.label,formLabel)
+  await listStep(s,urls,m,b)
+  assert.equal(s.files[0].source,listURL)
+  const other=listState()
+  for(const a of ['download','open','follow:1'])await listStep(other,urls,listModel(a),{...b,open:async url=>({...page,url,forms:url===listURL?[]:[button]})})
+  await assert.rejects(listStep(other,urls,{structured:async()=>({action:'archive:1'})},b),/invalid/)
+  await assert.rejects(downloadForm('',other,listURL,{},button),/protected/)
+  await assert.rejects(downloadForm('',{...other,offline:true},listURL,{},button),/protected/)
+})
+test('the archive picker can expand links, and failed POSTs are not replayed automatically',async()=>{
+  const s=listState(),urls=[listURL]
+  const b={open:async url=>({...page,url,forms:[{index:0,name:formLabel}]}),
+    downloadForm:async()=>{throw Error('file_page')}}
+  const m=listModel('download','open','links','archive:1')
+  for(let i=0;i<4;i++)await listStep(s,urls,m,b)
+  assert.equal(s.toolError,'file_page')
+  await assert.rejects(listStep(s,urls,{structured:async()=>({action:'archive:1'})},b),/invalid/)
+  await listStep(s,urls,listModel('follow:1'),b)
+  assert.equal(s.page.url,page.links[0].url)
+})
+test('one-shot ZIP stream enforces type, limits, integrity, duplicate and cleanup checks',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'one-shot-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const files=[]
+  const run=response=>streamFormZip(dir,files,listURL,async()=>response)
+  const large=responseFor(sampleZip())
+  large.headers['content-length']=String(1024**3+1)
+  await assert.rejects(run(large),/file_size/)
+  await assert.rejects(run(responseFor(Buffer.alloc(100))),/file_type/)
+  const short=responseFor(sampleZip())
+  short.complete=false
+  await assert.rejects(run(short),/file_size/)
+  assert.equal(files.length,0)
+  const f=await run(responseFor(sampleZip()))
+  assert.equal(f.formZip,true)
+  assert.ok(intact(dir,files))
+  await assert.rejects(run(responseFor(sampleZip())),/duplicate/)
+  const {readdirSync}=await import('node:fs')
+  assert.deepEqual(readdirSync(dir),[f.name])
+})
+
+test('delayed ZIP button offers observation before it can be submitted',async()=>{
+  const s=listState(),urls=[listURL],form={index:0,name:formLabel}
+  const b={open:async url=>({...page,url,forms:[{...form,disabled:true}]}),
+    interact:async p=>({...p,forms:[form]})}
+  for(const a of ['download','open'])await listStep(s,urls,listModel(a),b)
+  await assert.rejects(listStep(s,urls,{structured:async()=>({action:'archive:1'})},b),/invalid/)
+  await listStep(s,urls,listModel('wait'),b)
+  const choose={structured:async(_p,_i,f)=>{
+    assert.ok(f.action.includes('archive:1'))
+    return {action:'defer'}
+  }}
+  await listStep(s,urls,choose,b)
+})
+test('single file tasks can select an observed ZIP only on a page explicitly in the original task',async()=>{
+  const input=['Save the archive at '+listURL+'.']
+  const s={...initial(),plans:[{proof:'files'}],requireFiles:true}
+  const b={
+    page:{locator:()=>({count:async()=>1,nth:()=>({evaluate:async()=>formFixture})})},
+    open:async url=>({...page,url}),
+    downloadForm:async(state,url,button,parts)=>{
+      assert.equal(url,listURL)
+      assert.equal(parts,input)
+      assert.equal(button.name,formLabel)
+      return {name:'test.zip',bytes:100}
+    }
+  }
+  await apply(s,step('open',listURL),input,b)
+  assert.match(view(s),/archive:1/)
+  await apply(s,step('download','archive:1'),input,b)
+  assert.match(s.feedback,/Saved and hashed/)
+  await apply(s,step('download','archive:1'),input,b)
+  assert.equal(s.toolError,'protected')
+  const other={...initial(),plans:s.plans,requireFiles:true}
+  await apply(other,step('open',listURL),['Save the archive at '+listURL+'/other'],b)
+  assert.doesNotMatch(view(other),/archive:1/)
+  await apply(other,step('download','archive:1'),input,b)
+  assert.equal(other.toolError,'protected')
+})
+test('a bare long public URL is an explicit file target but never a verbatim search query',async()=>{
+  const longURL=listURL+'/'+'report-'.repeat(10)
+  const s={...initial(),plans:[{proof:'files'}],requireFiles:true}
+  await apply(s,step('search',longURL),[longURL],browser)
+  assert.equal(s.toolError,'protected')
+  assert.equal(s.page,null)
+  await apply(s,step('open',longURL),[longURL],browser)
+  assert.equal(s.page?.url,longURL)
+  const secret=longURL+'?access_token=abc'
+  await apply(s,step('open',secret),[secret],browser)
+  assert.equal(s.page?.url,longURL)
+})

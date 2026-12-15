@@ -1,18 +1,19 @@
 import {buildLink,catalogPage,catalogDownload} from './catalog.mjs'
-import {discPage,discLimit,diskHash,streamDisc} from './archives.mjs'
+import {discPage,discLimit,diskHash,streamDisc,streamFormZip} from './archives.mjs'
 import {gamePage,waitForAttachment,zipEnvelope} from './delayed.mjs'
 import {mkdirSync,writeFileSync,lstatSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {createHash} from 'node:crypto'
-import {get} from 'node:https'
+import {request} from 'node:https'
+import {requestedPage,selectedForm,downloadRedirect} from './forms.mjs'
 import {lookup} from 'node:dns/promises'
 import {isIPv4} from 'node:net'
 import {external,publicURL as fileURL} from './browser.mjs'
 
 const MB=1024*1024
 // A generic link reached from a disc page still uses the ordinary limits.
-const discRecord=f=>discPage(f.url)&&(!f.source||f.source===f.url)
+const discRecord=f=>(discPage(f.url)||f.formZip===true && fileURL(f.url) && f.name.endsWith('.zip'))&&(!f.source||f.source===f.url)
 const hash=data=>createHash('sha256').update(data).digest('hex')
 export function fileType(data,mime){
   if(!data.length||data.length>64*MB) throw Error('file_size')
@@ -40,20 +41,41 @@ export {publicURL as fileURL} from './browser.mjs'
 // Only a prevalidated catalog mirror can carry a temporary signature.
 async function pinnedGet(url,signal,headers,catalog){
   if(!fileURL(url) && !(catalog && buildLink(catalog,url) && fileURL(url.split("?")[0]))) throw Error('protected')
+  return pinnedRequest(url,signal,headers)
+}
+async function pinnedRequest(url,signal,headers,body){
   const host=new URL(url).hostname
   const {address}=await lookup(host,{family:4})
   if(!external(address)){
     if(isIPv4(host)||!address.startsWith('198.18.')||!(await lookup('example.com',{family:4})).address.startsWith('198.18.')) throw Error('protected')
   }
   return new Promise((resolve,reject)=>{
-    const req=get(url,{agent:false,family:4,signal,lookup:(_host,options,cb)=>cb(null,address,4),
+    const req=request(url,{method:body?'POST':'GET',agent:false,family:4,signal,lookup:(_host,options,cb)=>cb(null,address,4),
       // Some network relays reset a Connection: close response before its
       // last TLS records arrive. Keep this request alive through the body.
       // agent:false still prevents socket reuse across validated addresses.
       headers:{Connection:'keep-alive','Accept-Encoding':'identity',...headers}},resolve)
     req.setTimeout(45000,()=>req.destroy(Object.assign(Error('file_timeout'),{code:'ETIMEDOUT'})))
     req.once('error',reject)
+    req.end(body)
   })
+}
+export async function downloadForm(folder,s,url,reader,button,parts=[]){
+  const explicit=s.queue?s.queue.current?.url===url:requestedPage(parts,url)
+  if(!explicit||s.offline||!s.requireFiles||!s.plans?.some(x=>x.proof==='files')||
+     s.page?.url!==url||s.page.status!==200||
+     !s.page.forms?.includes(button)||!fileURL(url))throw Error('protected')
+  const {endpoint,body}=await selectedForm(reader,url,button)
+  ensureFolder(folder)
+  const signal=AbortSignal.timeout(900000)
+  return streamFormZip(folder,s.files??=[],url,async()=>{
+    const headers={Referer:url,Origin:new URL(url).origin,'Content-Type':'application/x-www-form-urlencoded','Content-Length':Buffer.byteLength(body)}
+    const response=await pinnedRequest(endpoint,signal,headers,body)
+    if(![302,303].includes(response.statusCode))return response
+    response.destroy()
+    const location=downloadRedirect(endpoint,response.headers.location)
+    return pinnedRequest(location,signal,{Referer:url})
+  },reader.transferProgress)
 }
 const referer={Referer:'https://www.romsgames.net/'}
 async function fetchFile(url,remaining,signal,zip=false,catalog){

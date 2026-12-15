@@ -101,15 +101,34 @@ may remain in the private downloads folder and counts toward the size limit.
 Use the verification receipt to identify accepted files. This checks download
 evidence and cannot guarantee semantic correctness or safety of the content.
 
-Ordinary sites use public GET requests. A few existing attachment tools for
+Most sites use public GET requests. A list row or an explicit URL in a
+`--require-files` task can also offer a visible **Download … .zip** or
+**Скачать … .zip** button. The model may wait for an inactive button or
+expand the other links. In a single-file task, open the requested page
+first to discover these buttons.
+
+The worker rechecks visibility, the label, the numeric archive ID and the
+destination. A dedicated HTTPS client submits only the site's fixed public
+archive form. The destination must be on the page's origin at `/download`
+or one of its supported download endpoints. Only a numeric hidden ID,
+the submit label and an optional opaque hidden field are supported.
+No cookies, user-entered fields, model text or account credentials are
+sent. One 302/303 redirect may supply a temporary token on the same
+endpoint. Neither the form body nor that URL is saved in the checkpoint.
+The browser still blocks arbitrary POSTs. The sealed ZIP must have a
+declared size and a valid archive envelope. The limit is 1 GiB per file,
+24 GiB across the job, with a 15-minute timeout. Incomplete one-shot
+transfers do not resume at a byte offset. Reopening a list retries
+unresolved rows with a fresh page.
+
+A few existing attachment tools for
 ROMsGames, Apotris GBA, Goodboy Galaxy's free demo and the Celeste PICO-8 cart
 remain limited to exact supported task URLs. Qwen can choose these tools when
 available. They handle site-specific requests and timers internally.
 
 For timed attachments only a matching Save Game request is allowed. For the
 free demo, two narrowly scoped same-site download requests are allowed.
-Temporary attachment links stay out of the saved file manifest. Normal file
-limits apply except for supported PlayStation disc pages, which can stream
+Temporary attachment links stay out of the saved file manifest. Supported PlayStation disc pages can stream
 a ZIP, 7z or single-volume RAR 4 archive up to 1 GiB per file with a 24 GiB aggregate check.
 A partial transfer can resume if the server returns the requested range.
 For one large interrupted download, Qwen can select a single stream or

@@ -1,5 +1,5 @@
 import {downloadList,listTask,listStep,covered,resumeList} from './queue.mjs'
-import {download,intact,ensureFolder} from './files.mjs'
+import {downloadForm,download,intact,ensureFolder} from './files.mjs'
 import {show,watch,syncWindow} from './monitor.mjs'
 import {appendFileSync,readFileSync,writeFileSync,renameSync,mkdirSync,unlinkSync,existsSync,statSync,openSync,closeSync} from 'node:fs'
 import {randomBytes} from 'node:crypto'
@@ -40,6 +40,7 @@ reader.transferProgress=(pos,total)=>{
   }
 }
 reader.download=(state,url,parts)=>download(downloads,state,url,reader,parts,model)
+reader.downloadForm=(state,url,button,parts)=>downloadForm(downloads,state,url,reader,button,parts)
 reader.checkFiles=state=>intact(downloads,state.files)
 const model=new Model()
 let locked=false, s, key, stopWatching
