@@ -30,6 +30,7 @@ STATES = {
     "missing": "No signal",
 }
 ACTIONS = {
+    "inspect": "Qwen: inspect page", "retry": "Qwen: retry download", "defer": "Qwen: defer item",
     "plan": "Plan requirements", "replan": "Try another approach", "rethink": "Reassess",
     "infer": "Evaluate assumption", "task": "Read requirements", "open": "Open page",
     "search": "Search web", "links": "Inspect links", "follow": "Follow link",

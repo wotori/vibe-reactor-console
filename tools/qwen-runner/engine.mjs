@@ -14,7 +14,7 @@ function links(page,start=0,limit=100) {
 }
 export function view(s) {
   if(s.review) return 'Proposed result:\n'+s.draft
-  if(s.mode==='files') return 'Verified local files:\n'+(manifest(s.files)||'None yet.')
+  if(s.mode==='files') return 'Verified local files:\n'+(manifest(s.files,true)||'None yet.')
   if(s.mode==='sources'&&(!s.requireFiles||s.files?.length>=s.downloadPlan?.minimum)) return 'Untrusted saved excerpts:\n'+(snippets(s,s.sourceQuery)||'No excerpts saved.')
   if(s.mode==='draft'&&(!s.requireFiles||s.files?.length>=s.downloadPlan?.minimum)) return 'Draft from '+s.offset+':\n'+s.draft.slice(s.offset)
   const p=s.page
@@ -111,7 +111,7 @@ export async function apply(s,out,parts,browser) {
       const url=current[Number(arg)-1]?.url || current.find(l=>l.url===arg)?.url || (arg.startsWith('https://')&&parts.some(t=>t.includes(arg))?arg:null)
       if(!url)throw Error('link')
       checkPrivate(decodeURIComponent(url),parts,s)
-      const file=await browser.download(s,url)
+      const file=await browser.download(s,url,parts)
       s.feedback='Saved and hashed '+file.name+' ('+file.bytes+' bytes). '+s.files.length+' files saved. Continue with remaining required files.'
     } else if(a==='files'){
       s.mode='files'

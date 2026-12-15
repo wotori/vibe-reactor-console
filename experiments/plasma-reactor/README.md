@@ -40,6 +40,10 @@ changes what the reactor watches. Switching clears the previous tracers.
 - **+ Новый чат** or **N** opens a separate native macOS form. Enter the task in
   the large field and an optional short title underneath. **Создать чат** saves
   a draft. If only the lower field is filled, it becomes the private request.
+  Paste into the large field with **⌘V** (including Russian layout) or **Вставить**.
+  With the task field empty, **Из XLSX…** creates a local draft from supported
+  cell hyperlinks. Open **Задача** to review before starting. See the
+  [download limits](../../tools/qwen-runner/README.md#download-lists).
   The name is visible in the sidebar. No title is derived from the task.
 - **Старт** launches the selected draft. **Стоп** requests a pause from that
   worker using a per-launch token. **Продолжить** resumes from the last saved

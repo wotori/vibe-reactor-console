@@ -500,3 +500,140 @@ test('inbox rejects symlinks, oversized notes and partially written files',t=>{
   writeFileSync(path(2),'a'.repeat(601),{mode:0o600})
   assert.equal(nextHint(root,s.hints),undefined)
 })
+
+import {gamePage,saveRequest,attachment,zipEnvelope} from './delayed.mjs'
+import {covered,downloadList,listStep} from './queue.mjs'
+import {buildLink} from './catalog.mjs'
+import {streamDisc,transferSize} from './archives.mjs'
+import {Readable} from 'node:stream'
+import {crc32} from 'node:zlib'
+import {readFileSync} from 'node:fs'
+
+const sampleURL='https://www.romsgames.net/gameboy-rom-fixture/'
+const discURL='https://www.romsgames.net/playstation-rom-fixture/'
+test('the delayed attachment must match the clicked media and permitted origin',()=>{
+  const request={url:()=>sampleURL+'?download',method:()=>'POST',resourceType:()=>'xhr',postData:()=>'mediaId=42'}
+  assert.ok(gamePage(sampleURL))
+  assert.ok(saveRequest(sampleURL,'42',request))
+  assert.ok(!saveRequest(sampleURL,'43',request))
+  assert.ok(!saveRequest(sampleURL,'42',{...request,postData:()=>'mediaId=42&action=send'}))
+  const target='https://static.romsgames.net/abc123/output.bin?mediaId=42&attach=test%2520file.zip'
+  assert.ok(attachment(target,'42'))
+  for(const invalid of [target+'&other=1',target.replace('static.',''),target.replace('42','43'),
+    target.replace('test','..%252Ftest'),target+'.sh',target.replace('static.','user@static.')])
+    assert.ok(!attachment(invalid,'42'))
+})
+test('catalog builds restrict editions, platform and host',()=>{
+  const page='https://akouzoukos.com/apotris/downloads'
+  const url='https://apotrisstorage.blob.core.windows.net/binaries/Apotris-v1.2GBA.zip'
+  assert.ok(buildLink(page,url))
+  assert.ok(!buildLink(page,url.replace('GBA','Windows')))
+  assert.ok(!buildLink(page,url.replace('net/','net.invalid/')))
+  assert.ok(!buildLink('https://example.org/',url))
+})
+test('local list mode is explicit, complete, bounded and deduplicated',()=>{
+  const urls=[sampleURL,discURL]
+  assert.deepEqual(downloadList('@download-list\r\n'+[...urls,sampleURL].join('\n')),urls)
+  assert.equal(downloadList('read\n@download-list\n'+sampleURL),null)
+  for(const input of ['','http://localhost','https://example.org/a.zip',sampleURL+'?key=x',
+      Array.from({length:129},(_,i)=>sampleURL.replace('fixture','f'+i)).join('\n')])
+    assert.throws(()=>downloadList('@download-list\n'+input))
+  const files=urls.map((url,i)=>({url,sha:String(i)}))
+  assert.ok(covered(urls,files))
+  assert.ok(!covered(urls,files.slice(1)))
+  assert.ok(!covered(urls,[files[0],files[0]]))
+  assert.ok(!covered(urls,[files[0],{...files[1],sha:'0'}]))
+})
+test('the model selects inspect after a failed transfer and only missing rows are retried',async()=>{
+  const urls=[sampleURL,discURL]
+  const s=initial()
+  prepare(s)
+  const choices=[{action:'download',status:'ready'},{item0:'inspect'}]
+  const m={structured:async()=>choices.shift()}
+  const calls=[]
+  const b={download:async(state,url,parts,index,inspect)=>{
+    assert.deepEqual(parts,[url])
+    calls.push([url,inspect])
+    if(url===discURL&&!inspect)throw Error('file_timeout')
+    ;(state.files??=[]).push({url,sha:url})
+  }}
+  const saved=[]
+  assert.equal(await listStep(s,urls,m,b),'planning')
+  await listStep(s,urls,m,b,()=>saved.push(s.step))
+  assert.equal(s.files.length,1)
+  const resumed=structuredClone(s)
+  await listStep(resumed,urls,m,b)
+  assert.equal(await listStep(resumed,urls,m,b),null)
+  assert.ok(covered(urls,resumed.files))
+  assert.deepEqual(calls,[[sampleURL,false],[discURL,false],[discURL,true]])
+  assert.equal(saved.length,2)
+  assert.equal(resumed.queue.decisions[0].error,'file_timeout')
+})
+test('offline, declined and access-denied runs cannot silently succeed',async()=>{
+  const s=initial()
+  prepare(s)
+  const urls=[sampleURL]
+  await assert.rejects(listStep({...s,offline:true},urls,{},{}))
+  const choose=action=>({structured:async()=>({action,status:'test'})})
+  assert.equal(await listStep(s,urls,choose('decline'),{}),'incomplete')
+  await listStep(s,urls,choose('download'),{})
+  await listStep(s,urls,{}, {download:async()=>{throw Error('file_access')}})
+  assert.equal(await listStep(s,urls,{},{}),'incomplete')
+  assert.equal(covered(urls,s.files),false)
+})
+function sampleZip(){
+  const data=Buffer.alloc(100)
+  data.writeUInt32LE(0x04034b50,0)
+  data.writeUInt32LE(0x02014b50,31)
+  data.writeUInt32LE(0x06054b50,78)
+  data.writeUInt16LE(1,86)
+  data.writeUInt16LE(1,88)
+  data.writeUInt32LE(47,90)
+  data.writeUInt32LE(31,94)
+  return data
+}
+function responseFor(data,start=0) {
+  const response=Readable.from([data.subarray(start)])
+  response.statusCode=start?206:200
+  response.headers={'content-type':'application/octet-stream','content-length':String(data.length-start),
+    'content-range':'bytes '+start+'-'+(data.length-1)+'/'+data.length}
+  response.complete=true
+  return response
+}
+test('partial archives resume only at the requested byte and publish after validation',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'queue-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const data=sampleZip()
+  assert.ok(zipEnvelope(data))
+  assert.ok(!zipEnvelope(data.subarray(0,95)))
+  assert.throws(()=>transferSize(responseFor(data,15),14))
+  const files=[]
+  await assert.rejects(streamDisc(dir,files,discURL,async()=>{
+    const r=responseFor(data.subarray(0,15))
+    r.headers['content-length']=String(data.length)
+    r.complete=false
+    return r
+  }))
+  assert.equal(files.length,0)
+  const f=await streamDisc(dir,files,discURL,async start=>{
+    assert.equal(start,15)
+    return responseFor(data,start)
+  })
+  assert.ok(intact(dir,files))
+  assert.deepEqual(readFileSync(join(dir,f.name)),data)
+  assert.match(f.name,/\.zip$/)
+})
+test('7z format uses header checksums regardless of URL extension',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'queue-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const data=Buffer.alloc(40)
+  Buffer.from('377abcaf271c','hex').copy(data)
+  data.writeBigUInt64LE(8n,20)
+  data.writeUInt32LE(crc32(data.subarray(32)),28)
+  data.writeUInt32LE(crc32(data.subarray(12,32)),8)
+  const f=await streamDisc(dir,[],discURL,async()=>responseFor(data))
+  assert.match(f.name,/\.7z$/)
+  data[33]=1
+  await assert.rejects(streamDisc(dir,[],discURL,async()=>responseFor(data)),/file_type/)
+  await assert.rejects(streamDisc(dir,[],sampleURL,async()=>responseFor(data)),/protected/)
+})

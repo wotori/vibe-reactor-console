@@ -1,3 +1,6 @@
+import {catalogPage,catalogDownload} from './catalog.mjs'
+import {discPage,discLimit,diskHash,streamDisc} from './archives.mjs'
+import {gamePage,waitForAttachment,zipEnvelope} from './delayed.mjs'
 import {mkdirSync,writeFileSync,lstatSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -39,18 +42,27 @@ export function fileURL(value){
     return !/(?:[/?&=])(delete|destroy|erase|wipe|formatdisk|revoke|unsubscribe|logout|purchase|pay|checkout|confirm|send)(?:[/?&=#]|$)/i.test(decodeURIComponent(value))
   }catch{return false}
 }
-async function fetchFile(url,remaining,signal){
-  if(!fileURL(url)||remaining<0) throw Error('protected')
+async function pinnedGet(url,signal,headers){
+  if(!fileURL(url)) throw Error('protected')
   const host=new URL(url).hostname
   const {address}=await lookup(host,{family:4})
   if(!external(address)){
     if(isIPv4(host)||!address.startsWith('198.18.')||!(await lookup('example.com',{family:4})).address.startsWith('198.18.')) throw Error('protected')
   }
-  const response=await new Promise((resolve,reject)=>{
+  return new Promise((resolve,reject)=>{
     const req=get(url,{agent:false,family:4,signal,lookup:(_host,options,cb)=>cb(null,address,4),
-      headers:{'Accept-Encoding':'identity'}},resolve)
+      // Some network relays reset a Connection: close response before its
+      // last TLS records arrive. Keep this request alive through the body.
+      // agent:false still prevents socket reuse across validated addresses.
+      headers:{Connection:'keep-alive','Accept-Encoding':'identity',...headers}},resolve)
+    req.setTimeout(45000,()=>req.destroy(Object.assign(Error('file_timeout'),{code:'ETIMEDOUT'})))
     req.once('error',reject)
   })
+}
+const referer={Referer:'https://www.romsgames.net/'}
+async function fetchFile(url,remaining,signal,zip=false){
+  if(remaining<0)throw Error('protected')
+  const response=await pinnedGet(url,signal,zip==='game'?referer:{})
   if([301,302,303,307,308].includes(response.statusCode)&&response.headers.location){
     response.destroy()
     return fetchFile(new URL(response.headers.location,url).href,remaining-1,signal)
@@ -72,6 +84,10 @@ async function fetchFile(url,remaining,signal){
   if(!response.complete||(Number.isFinite(declared)&&length!==declared)) throw Error('file_size')
   const data=Buffer.concat(chunks)
   if(/^text\/html/i.test(response.headers['content-type']||'')) throw Error('file_page')
+  if(zip) {
+    if(!/^application\/(?:zip|x-zip-compressed|octet-stream)(?:;|$)/i.test(response.headers['content-type']||'') || !zipEnvelope(data)) throw Error('file_type')
+    return {data,ext:'zip',url}
+  }
   const ext=fileType(data,(response.headers['content-type']||'').split(';')[0].trim().toLowerCase())
   return {data,ext,url}
 }
@@ -80,10 +96,11 @@ export function ensureFolder(folder){
   if(!lstatSync(folder).isDirectory()) throw Error('protected')
 }
 export function persist(folder,files,{data,ext,url}){
-  if(!/^(pdf|png|jpg|gif|webp|wav|flac|ogg|mp3|m4a|mp4|json|csv|txt)$/.test(ext)) throw Error('file_type')
+  if(ext==='zip' && (!(gamePage(url)||catalogPage(url))||!zipEnvelope(data))) throw Error('file_type')
+  if(!/^(zip|pdf|png|jpg|gif|webp|wav|flac|ogg|mp3|m4a|mp4|json|csv|txt)$/.test(ext)) throw Error('file_type')
   const sha=hash(data)
   if(files.some(f=>f.sha===sha)) throw Error('duplicate')
-  if(!data.length||data.length>64*MB||files.reduce((n,f)=>n+f.bytes,0)+data.length>512*MB) throw Error('file_size')
+  if(!data.length||data.length>64*MB||files.reduce((n,f)=>n+(discPage(f.url)?0:f.bytes),0)+data.length>512*MB) throw Error('file_size')
   ensureFolder(folder)
   const name=sha.slice(0,20)+'.'+ext
   const path=join(folder,name)
@@ -100,15 +117,16 @@ export function intact(folder,files=[]){
     if(!files.length) return true
     if(!lstatSync(folder).isDirectory()) return false
     return files.every(f=>{
-      if(!/^[a-f0-9]{20}\.[a-z0-9]{2,5}$/.test(f.name)||f.bytes>64*MB) return false
+      if(!/^[a-f0-9]{20}\.[a-z0-9]{2,5}$/.test(f.name)||f.bytes>(discPage(f.url)?discLimit:64*MB)) return false
       const path=join(folder,f.name)
       const stat=lstatSync(path)
-      return stat.isFile()&&stat.size===f.bytes&&hash(readFileSync(path))===f.sha
+      return stat.isFile()&&stat.size===f.bytes&&diskHash(path,f.bytes)===f.sha
     })
   }catch{return false}
 }
 export function failureCode(e) {
-  if(['file_size','file_type','duplicate','protected','navigation','file_access','file_page','file_missing'].includes(e.message)) return e.message
+  if(e.name==='TimeoutError')return 'file_timeout'
+  if(['file_tls','file_storage','file_dns','file_connection','challenge','link','file_timeout','file_size','file_type','duplicate','protected','navigation','file_access','file_page','file_missing'].includes(e.message)) return e.message
   if(['ABORT_ERR','ETIMEDOUT','ESOCKETTIMEDOUT'].includes(e.code)) return 'file_timeout'
   if(['ENOTFOUND','EAI_AGAIN'].includes(e.code)) return 'file_dns'
   if(['ECONNRESET','ECONNREFUSED','EPIPE','EHOSTUNREACH','ENETUNREACH'].includes(e.code)) return 'file_connection'
@@ -119,13 +137,13 @@ export function failureCode(e) {
 }
 // Retry transient transport failures only. Each attempt validates the URL,
 // resolves DNS again and pins the checked address for every redirect.
-export async function retryTransfer(transfer,wait=delay) {
+export async function retryTransfer(transfer,wait=delay,budget=125000) {
   const pauses=[1500,6000,15000]
-  const deadline=AbortSignal.timeout(125000)
+  const deadline=AbortSignal.timeout(budget)
   for(let attempt=0;;attempt++){
     if(deadline.aborted) throw Error('file_timeout')
     try {
-      return await transfer(AbortSignal.any([deadline,AbortSignal.timeout(90000)]))
+      return await transfer(AbortSignal.any([deadline,AbortSignal.timeout(Math.floor(budget*.72))]))
     } catch(e) {
       const code=failureCode(e)
       if(deadline.aborted) throw Error('file_timeout')
@@ -134,12 +152,29 @@ export async function retryTransfer(transfer,wait=delay) {
     }
   }
 }
-export async function download(folder,s,url) {
+export async function download(folder,s,url,reader,parts=[],model,inspect=false) {
   if(s.offline||!s.plans?.some(x=>x.proof==='files')) throw Error('protected')
-  const file=await retryTransfer(signal=>fetchFile(url,4,signal))
+  const specified=reader && parts.some(text=>text.split(/[\s<>"'()\[\]]+/).some(t=>t.replace(/[.,;!?]+$/,'')===url))
+  if(specified && catalogPage(url)){
+    const {target,zip}=await catalogDownload(reader,url,model)
+    const file=await retryTransfer(signal=>fetchFile(target,0,signal,zip))
+    if(!zip&&file.ext!=='png')throw Error('file_type')
+    return persist(folder,s.files??=[],{...file,url})
+  }
+  const delayed=gamePage(url) && specified
+  const target=delayed ? await waitForAttachment(reader,url,inspect?model:null) : url
+  if(delayed && discPage(url)){
+    ensureFolder(folder)
+    return retryTransfer(signal=>streamDisc(folder,s.files??=[],url,
+      start=>pinnedGet(target,signal,start?{...referer,Range:'bytes='+start+'-'}:referer)),delay,1200000)
+  }
+  const file=await retryTransfer(signal=>fetchFile(target,delayed?0:4,signal,delayed?'game':false))
+  if(delayed)file.url=url
   try {return persist(folder,s.files??=[],file)}
   catch(e){throw Error(failureCode(e))}
 }
-export function manifest(files=[]){
-  return files.map((f,i)=>[i+1,f.name,f.bytes+' bytes',f.url.slice(0,270)].join(' ')).join('\n')
+export function manifest(files=[],withSummary=false){
+  if(!files.length)return ''
+  const summary=files.length+' saved files, '+new Set(files.map(f=>f.url)).size+' distinct source URLs, '+new Set(files.map(f=>f.sha)).size+' distinct SHA-256 hashes. Entries may be abbreviated in the model context.'
+  return (withSummary?summary+'\n':'')+files.map((f,i)=>[i+1,f.name,f.bytes+' bytes',f.url.slice(0,270)].join(' ')).join('\n')
 }

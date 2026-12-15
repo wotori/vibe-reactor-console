@@ -27,30 +27,53 @@ function run() {
   alert.messageText = 'Новый чат с Qwen'
   alert.informativeText = 'Что поручить агенту? Введите задание в большое поле. Название под ним можно пропустить.'
   const box = $.NSView.alloc.initWithFrame($.NSMakeRect(0,0,480,284))
-  const title = $.NSTextField.alloc.initWithFrame($.NSMakeRect(0,23,480,26))
+  const title = $.NSTextField.alloc.initWithFrame($.NSMakeRect(0,32,480,26))
   title.placeholderString = 'Название в боковой панели (необязательно)'
-  const scroll = $.NSScrollView.alloc.initWithFrame($.NSMakeRect(0,60,480,222))
+  const scroll = $.NSScrollView.alloc.initWithFrame($.NSMakeRect(0,66,480,216))
   scroll.hasVerticalScroller = true
   scroll.borderType = $.NSBezelBorder
   const body = $.NSTextView.alloc.initWithFrame($.NSMakeRect(0,0,460,220))
   body.richText = false
+  body.allowsUndo = true
+  body.importsGraphics = false
   body.font = $.NSFont.systemFontOfSize(14)
   body.textContainerInset = $.NSMakeSize(7,7)
   body.verticallyResizable = true
   body.maxSize = $.NSMakeSize(480,100000)
   scroll.documentView = body
   const info = $.NSTextField.labelWithString('')
-  info.frame = $.NSMakeRect(0,0,480,18)
+  info.frame = $.NSMakeRect(0,3,368,18)
   info.font = $.NSFont.systemFontOfSize(12)
   box.addSubview(scroll)
   box.addSubview(title)
   box.addSubview(info)
+  const paste = $.NSButton.buttonWithTitleTargetAction('Вставить', body, 'paste:')
+  paste.frame = $.NSMakeRect(374,0,106,28)
+  box.addSubview(paste)
   alert.accessoryView = box
   const submit = alert.addButtonWithTitle('Создать чат')
   const cancel = alert.addButtonWithTitle('Отмена')
+  const sheet = alert.addButtonWithTitle('Из XLSX…')
   cancel.keyEquivalent = String.fromCharCode(27)
   alert.window.initialFirstResponder = body
   body.nextKeyView = title
+  // osascript lacks the Edit menu that normally routes shortcuts to the field editor.
+  const bar = $.NSMenu.alloc.initWithTitle('Qwen')
+  bar.addItem($.NSMenuItem.alloc.init)
+  const edit = $.NSMenu.alloc.initWithTitle('Правка')
+  edit.autoenablesItems = false
+  const parent = $.NSMenuItem.alloc.init
+  bar.addItem(parent)
+  parent.submenu = edit
+  for (const [label, action, key] of [
+      ['Отменить', 'undo:', 'z'], ['Повторить', 'redo:', 'Z'],
+      ['Вырезать', 'cut:', 'x'], ['Копировать', 'copy:', 'c'],
+      ['Вставить', 'paste:', 'v'], ['Выбрать всё', 'selectAll:', 'a']]) {
+    const item = edit.addItemWithTitleActionKeyEquivalent(label, action, key)
+    if (key === 'v') item.target = body
+  }
+  edit.addItemWithTitleActionKeyEquivalent('Вставить в задание', 'paste:', 'м').target = body
+  app.mainMenu = bar
   function fields() {
     const text = ObjC.unwrap(body.textStorage.string).trim()
     const name = ObjC.unwrap(title.stringValue).trim()
@@ -59,10 +82,11 @@ function run() {
   function validate() {
     const pair = fields()
     const count = pair[1].length
+    sheet.enabled = !ObjC.unwrap(body.textStorage.string).trim()
     submit.enabled = count > 0 && count <= 48000
     info.stringValue = !count ? 'Введите текст задания' :
       count > 48000 ? 'Слишком длинное задание — ' + count + ' из 48 000 знаков' :
-      !ObjC.unwrap(body.textStorage.string).trim() ? 'Текст нижней строки будет заданием, название останется скрытым' :
+      !ObjC.unwrap(body.textStorage.string).trim() ? 'Текст нижней строки станет заданием' :
       'Задание готово · ' + count + ' из 48 000 знаков'
   }
   const center = $.NSNotificationCenter.defaultCenter
@@ -75,6 +99,15 @@ function run() {
   const result = Number(alert.runModal)
   center.removeObserver(observer)
   center.removeObserver(titleObserver)
+  if (result === 1002) {
+    const picker = $.NSOpenPanel.openPanel
+    picker.allowedFileTypes = $(['xlsx'])
+    picker.allowsMultipleSelection = false
+    picker.canChooseDirectories = false
+    picker.message = 'Создать черновик из поддерживаемых ссылок. Перед запуском проверьте список в разделе «Задача».'
+    if (Number(picker.runModal) !== 1) return ''
+    return JSON.stringify({sheet:ObjC.unwrap(picker.URL.path), name:ObjC.unwrap(title.stringValue)})
+  }
   return result === 1000 ? JSON.stringify(fields()) : ''
 }
 """
@@ -100,12 +133,68 @@ def create_chat(base, name, prompt):
     return key
 
 
+def workbook_task(path):
+    """Read only static hyperlinks used by cells. Never evaluate formulas or extract members."""
+    from xml.etree import ElementTree as ET
+    from zipfile import ZipFile, BadZipFile
+
+    if path.suffix.lower() != ".xlsx" or path.is_symlink() or not path.is_file() or path.stat().st_size > 16 << 20:
+        raise ValueError("invalid workbook")
+    links = {}
+    allowed = {"https://akouzoukos.com/apotris/downloads",
+               "https://goodboygalaxy.itch.io/goodboy-galaxy-demo",
+               "https://www.lexaloffle.com/bbs/?tid=2145"}
+    budget = 32 << 20
+
+    def xml(name):
+        nonlocal budget
+        budget -= book.getinfo(name).file_size
+        if budget < 0:
+            raise ValueError("large workbook")
+        data = book.read(name)
+        if b"<!DOCTYPE" in data or b"\0" in data:
+            raise ValueError("unsupported XML")
+        return ET.fromstring(data)
+
+    try:
+        with ZipFile(path) as book:
+            names = set(book.namelist())
+            for name in book.namelist():
+                if not re.fullmatch(r'xl/worksheets/sheet[0-9]+[.]xml', name):
+                    continue
+                rels = 'xl/worksheets/_rels/' + name.split('/')[-1] + '.rels'
+                if rels not in names:
+                    continue
+                targets = {el.get('Id'): el.get('Target', '') for el in xml(rels)
+                           if el.get('Type', '').endswith('/hyperlink') and el.get('TargetMode') == 'External'}
+                for link in xml(name).iterfind('.//{*}hyperlink'):
+                    rid = link.get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id')
+                    url = targets.get(rid, '')
+                    if url in allowed or (len(url) <= 512 and re.fullmatch(
+                            r'https://www[.]romsgames[.]net/[a-z0-9-]+-rom-[a-z0-9-]+/', url)):
+                        links[url] = None
+    except (BadZipFile, ET.ParseError, RuntimeError, KeyError) as error:
+        raise ValueError("invalid workbook") from error
+    if not 1 <= len(links) <= 128:
+        raise ValueError("unsupported number of links")
+    return '@download-list\n' + '\n'.join(links)
+
+
 def _compose(base, result):
     try:
         reply = subprocess.run(['/usr/bin/osascript', '-l', 'JavaScript', '-e', _NEW_CHAT],
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
         if reply.stdout.strip():
-            name, task = json.loads(reply.stdout)
+            value = json.loads(reply.stdout)
+            if isinstance(value, dict):
+                try:
+                    task = workbook_task(Path(value['sheet']))
+                except (ValueError, OSError):
+                    _notice('Проверьте XLSX. Нужны от 1 до 128 уникальных поддерживаемых ссылок.')
+                    return
+                name = value['name'].strip() or 'XLSX · ' + str(task.count('\n'))
+            else:
+                name, task = value
             result.put(create_chat(base, name, task))
     except (ValueError, OSError, subprocess.SubprocessError):
         _notice("Не удалось создать чат. Проверьте доступ к папке QwenRunner.")

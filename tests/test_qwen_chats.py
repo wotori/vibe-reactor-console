@@ -82,3 +82,44 @@ class ChatTests(unittest.TestCase):
         self.assertFalse(panel['busy'])
         self.assertIn("Название", [row["name"] for row in panel["chats"]])
         self.assertNotIn("PRIVATE INPUT", repr(panel))
+
+    def test_xlsx_only_follows_referenced_supported_links_and_deduplicates(self):
+        from zipfile import ZipFile
+        from devos.qwen_chats import workbook_task, _compose
+        path = self.root / "sheet.xlsx"
+        ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        url = "https://www.romsgames.net/gameboy-rom-example/"
+        with ZipFile(path, "w") as book:
+            for index in (1, 2):
+                name = "sheet%d.xml" % index
+                book.writestr("xl/worksheets/" + name,
+                              f'<worksheet xmlns:r="{ns}"><hyperlinks>'
+                              '<hyperlink r:id="one"/><hyperlink r:id="two"/>'
+                              '</hyperlinks></worksheet>')
+                book.writestr("xl/worksheets/_rels/" + name + ".rels",
+                              f'<Relationships><Relationship Type="{ns}/hyperlink" TargetMode="External" '
+                              f'Id="one" Target="{url}"/><Relationship Type="{ns}/hyperlink" '
+                              f'TargetMode="External" Id="two" Target="https://example.org/"/>'
+                              f'<Relationship Type="{ns}/hyperlink" TargetMode="External" Id="unused" '
+                              f'Target="{url.replace("example", "unused")}"/></Relationships>')
+        self.assertEqual(workbook_task(path), "@download-list\n" + url)
+        chats = Chats('', '/fixture')
+        with patch('devos.qwen_chats.subprocess.run') as dialog, patch('subprocess.Popen') as launch:
+            dialog.return_value.stdout = json.dumps({"sheet":str(path), "name":""}).encode()
+            _compose(self.base, chats.created)
+            panel = chats.panel(chats.update('poll'))
+            launch.assert_not_called()
+        self.assertIn("XLSX · 1", [item["name"] for item in panel["chats"]])
+        self.assertNotIn(url, repr(panel))
+
+    def test_xlsx_rejects_invalid_and_unrelated_input(self):
+        from zipfile import ZipFile
+        from devos.qwen_chats import workbook_task
+        path = self.root / "sheet.xlsx"
+        path.write_text("invalid")
+        with self.assertRaises(ValueError):
+            workbook_task(path)
+        with ZipFile(path, "w") as book:
+            book.writestr("xl/worksheets/sheet1.xml", "<worksheet/>")
+        with self.assertRaises(ValueError):
+            workbook_task(path)

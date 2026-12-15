@@ -53,6 +53,43 @@ A temporary connection failure, DNS failure or timeout can trigger up to three
 retries with increasing delays. They belong to the same step. The runner never
 retries an access denial or a failed certificate check automatically.
 
+## Download lists
+
+In Plasma press **N**. Use **⌘V** or **Вставить** to paste the task. **Из XLSX…**
+appears beside the other dialog buttons and is enabled with an empty task field.
+It reads static cell hyperlinks from local XLSX worksheets, skips unsupported
+links and removes repeats. Formulas, URLs written as plain text and instructions
+in cells are ignored. The import has limits of 16 MiB compressed and 32 MiB of
+worksheet/relationship XML. It uses neither Excel nor a cloud service.
+
+Inspect the generated draft with **Задача**. It has an `@download-list` line
+followed by one exact HTTPS page per line. You can also enter this format
+directly. It supports 1–128 distinct links to ROMsGames media pages, the
+Apotris GBA downloads page, Goodboy Galaxy’s free GBA demo and the Celeste
+PICO-8 cart page. Review every link, including links in notes. Only start
+downloads you are authorized to make. A user can request one supported
+page with a normal download prompt as well.
+
+Qwen decides whether to run the list. The worker handles page controls,
+timers, network transfers and file verification. Qwen can choose among
+compatible builds and decide how to handle a transient failure. The activity
+feed distinguishes page inspection, retry and deferral. A deferred item
+prevents completion. The private checkpoint records the choices by list index.
+In background mode up to three independent browser windows can be active.
+Showing Chrome switches to one window as in-flight attempts settle. Stop and
+resume restore verified files. Access denials and certificate errors end the
+attempt for that row. Resuming an incomplete list explicitly starts a new pass.
+
+For timed attachments only a matching Save Game request is allowed. For the
+free demo, two narrowly scoped same-site download requests are allowed.
+Temporary attachment links stay out of the saved file manifest. Normal file
+limits apply except for supported PlayStation disc pages, which can stream
+a ZIP or 7z archive up to 1 GiB per file with a 24 GiB aggregate check.
+A partial transfer can resume if the server returns the requested range.
+The worker checks the archive envelope and computes SHA-256. It never
+extracts or launches the contents. A hash detects subsequent local changes
+and does not establish the publisher or contents of an archive.
+
 ## Send a suggestion
 
 Use **Идея** (H) in the macOS Rust sidebar for the selected job, or **H** in
@@ -117,7 +154,7 @@ mandatory, use `--require-files`. The runner allows supported public document
 and media formats from direct HTTPS links, up to 64 MiB per file and 512 MiB
 per run. It does not run files, reuse personal cookies, overwrite existing files,
 or automate solving CAPTCHAs. File signatures and checksums do not establish
-that downloaded data is safe. Only supported manual verification endpoints
-temporarily allow POST. Sites may still cause side effects on GET. No shell,
+that downloaded data is safe. POST is limited to supported manual verification and the specific
+download controls described above. Sites may still cause side effects on GET. No shell,
 disk management, credentials, payments or arbitrary filesystem tools are given
 to the model. Use only on tasks and sites you are authorized to access.

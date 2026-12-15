@@ -1,3 +1,4 @@
+import {downloadList,listTask,listStep,covered} from './queue.mjs'
 import {download,intact,ensureFolder} from './files.mjs'
 import {show,watch,syncWindow} from './monitor.mjs'
 import {appendFileSync,readFileSync,writeFileSync,renameSync,mkdirSync,unlinkSync,existsSync,statSync,openSync,closeSync} from 'node:fs'
@@ -12,7 +13,7 @@ import {ask} from './dialog.mjs'
 import {migrate,resolveDecision,recover} from './policy.mjs'
 import {initial,digest} from './engine.mjs'
 import {startInbox,nextHint,clearDelivered} from './hints.mjs'
-import {workflow,version,confirmed,receipt} from './workflow.mjs'
+import {prepare,workflow,version,confirmed,receipt} from './workflow.mjs'
 
 process.umask(0o077)
 const args=process.argv.slice(2)
@@ -29,7 +30,11 @@ const downloads=join(root,'downloads')
 const control=randomBytes(16).toString('hex')
 const pauseRequest=join(root,'pause-'+control)
 const reader=new Reader(report)
-reader.download=(state,url)=>download(downloads,state,url)
+const workers=[reader]
+reader.download=(state,url,parts,index=0,inspect=false)=>{
+  const worker=workers[index]??=new Reader(report)
+  return download(downloads,state,url,worker,parts,model,inspect)
+}
 reader.checkFiles=state=>intact(downloads,state.files)
 const model=new Model()
 let locked=false, s, key, stopWatching
@@ -125,7 +130,9 @@ async function main() {
     if(!existsSync(state)||!existsSync(proof)||!existsSync(result)) return report('incomplete')
     const saved=JSON.parse(readFileSync(state,'utf8'))
     s=saved.s
-    const ok=s.finished && s.workflow===version && saved.key===digest(readFileSync(file,'utf8').trim()) &&
+    const input=readFileSync(file,'utf8').trim()
+    const targets=downloadList(input)
+    const ok=(!targets||covered(targets,s.files)) && s.finished && s.workflow===version && saved.key===digest(input) &&
       confirmed(s,s.plans.length) && intact(downloads,s.files) && readFileSync(result,'utf8')===s.draft+'\n' && readFileSync(proof,'utf8')===receipt(s)
     return report(ok?'completed':'incomplete')
   }
@@ -142,20 +149,25 @@ async function main() {
     pause()
   },250)
   pauseTimer.unref()
-  let text
+  let text,urls
   try {
     if(!statSync(file).isFile()) throw Error()
     text=readFileSync(file,'utf8').trim()
-    if(!text) throw Error()
+    urls=downloadList(text)
+    if(!text||urls&&args.includes('--offline')) throw Error()
   }catch {report('input_error'); return 1}
   key=digest(text)
   const saved=existsSync(state)?JSON.parse(readFileSync(state,'utf8')):null
   if(saved?.key===key&&!args.includes('--new')) {
     s=saved.s
+    if(s.finished && urls && (!covered(urls,s.files)||!reader.checkFiles(s))) {
+      s={...initial(),files:s.files||[],step:s.step}
+      for(const f of [result,proof])if(existsSync(f))renameSync(f,f+'.'+Date.now())
+    }
     if(s.finished && (!args.includes('--require-files')||s.requireFiles) && s.workflow===version && confirmed(s,s.plans.length)) {
       if(!existsSync(result)) atomic(result,s.draft+'\n')
       if(!existsSync(proof)) atomic(proof,receipt(s))
-      const verified=reader.checkFiles(s)&&readFileSync(result,'utf8')===s.draft+'\n'&&readFileSync(proof,'utf8')===receipt(s)
+      const verified=(!urls||covered(urls,s.files))&&reader.checkFiles(s)&&readFileSync(result,'utf8')===s.draft+'\n'&&readFileSync(proof,'utf8')===receipt(s)
       return report(verified?'completed':'incomplete')
     }
     if(s.finished) {
@@ -172,6 +184,20 @@ async function main() {
   }
   // A resumed offline task stays offline unless the user explicitly starts over.
   if(args.includes('--offline')) s.offline=true
+  if(urls && s.queue) {
+    // Resume explicitly picks up items the model deferred for later.
+    for(const [index,url] of urls.entries()){
+      if(s.queue.decisions?.findLast(d=>d.index===index)?.action==='defer'){
+        delete s.queue.attempts[url]
+        if(s.queue.failures)delete s.queue.failures[url]
+      }
+    }
+  }
+  if(urls && s.files?.length) {
+    // Restore only intact items from this task's own checkpoint.
+    s.files=s.files.filter(f=>urls.includes(f.url)&&intact(downloads,[f]))
+    if(!covered(urls,s.files))s.review=false
+  }
   if(args.includes('--require-files')&&!s.requireFiles) {
     s.requireFiles=true
     s.downloadPlan=null
@@ -221,7 +247,7 @@ async function main() {
     try {
       if(!parts) {
         await model.initialize()
-        parts=await model.parts(text)
+        parts=await model.parts(urls?listTask(urls):text)
         const layout=digest(JSON.stringify(parts.map(p=>p.length)))
         if(s.workflow===version && s.layout!==layout){
           s.workflow=0
@@ -233,7 +259,12 @@ async function main() {
         if(s.part>=parts.length) {s.part=0;s.seen=[0]}
       }
       const hint=nextHint(root,s.hints)
-      phase=await workflow(s,parts,model,reader,hint)
+      if(urls && (!hint||!s.queue) && !s.review) {
+        prepare(s)
+        phase=await listStep(s,urls,model,reader,checkpoint,()=>!!nextHint(root,s.hints))
+        if(phase==='checkpointed'){errors=0;continue}
+      }
+      if(!phase) phase=await workflow(s,parts,model,reader,hint)
       // A suggestion may have arrived during the final model request.
       if((phase==='completed'||phase==='incomplete') && nextHint(root,s.hints)) {
         s.limitation=''
@@ -264,11 +295,11 @@ async function main() {
       return
     }
     if(phase==='completed') {
-      if(!confirmed(s,parts.length)||!reader.checkFiles(s)) throw Error('unconfirmed')
+      if(!confirmed(s,parts.length)||!reader.checkFiles(s)||(urls&&!covered(urls,s.files))) throw Error('unconfirmed')
       atomic(proof,receipt(s))
       atomic(result,s.draft+'\n')
-      const {step,draft,plans,confirmations,verdict,metrics,lastTool,files,sourceIndex,requireFiles,downloadPlan,hints}=s
-      s={step,draft,plans,confirmations,verdict,metrics,lastTool,files,sourceIndex,requireFiles,downloadPlan,hints,workflow:version,finished:true}
+      const {step,draft,plans,confirmations,verdict,metrics,lastTool,files,sourceIndex,requireFiles,downloadPlan,hints,queue}=s
+      s={step,draft,plans,confirmations,verdict,metrics,lastTool,files,sourceIndex,requireFiles,downloadPlan,hints,queue,workflow:version,finished:true}
       checkpoint('completed')
       return
     }
@@ -277,5 +308,8 @@ async function main() {
 }
 let code=0
 try {code=await main()||0} catch {report('failed');code=1}
-finally {stopWatching?.();await reader.close().catch(()=>{})}
+finally {
+  stopWatching?.()
+  await Promise.race([Promise.allSettled(workers.map(w=>w.close())),delay(4000)])
+}
 process.exit(code)

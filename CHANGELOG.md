@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.21.0 — 2026-12-15
+
+- Plasma Reactor 0.6.0 adds paste shortcuts, an explicit paste button and an XLSX picker to the macOS Qwen composer. A workbook creates a draft of supported links. Starting a job remains a separate action.
+- QwenRunner supports timed public attachments on selected sites, bounded list downloads, private checkpoints per file and resumable disc archives. Qwen can inspect, retry or defer failed items. Only verified, distinct files count towards completion.
+- Imports skip unsupported links. Archive checks cover signatures, structure and local hashes. Files remain unopened. Full details and limits are in the worker README.
+
 ## 0.20.0 — 2026-12-15
 
 - Plasma Reactor 0.5.0 adds a clickable chat list on macOS. N opens a native task composer. Drafts run only on explicit start. Stop and resume use the selected job’s saved progress. Each chat has separate download, task and result controls.
