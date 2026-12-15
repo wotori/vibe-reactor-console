@@ -84,7 +84,7 @@ For timed attachments only a matching Save Game request is allowed. For the
 free demo, two narrowly scoped same-site download requests are allowed.
 Temporary attachment links stay out of the saved file manifest. Normal file
 limits apply except for supported PlayStation disc pages, which can stream
-a ZIP or 7z archive up to 1 GiB per file with a 24 GiB aggregate check.
+a ZIP, 7z or single-volume RAR 4 archive up to 1 GiB per file with a 24 GiB aggregate check.
 A partial transfer can resume if the server returns the requested range.
 The worker checks the archive envelope and computes SHA-256. It never
 extracts or launches the contents. A hash detects subsequent local changes

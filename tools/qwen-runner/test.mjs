@@ -521,6 +521,8 @@ test('the delayed attachment must match the clicked media and permitted origin',
   assert.ok(attachment(target,'42'))
   assert.ok(attachment(target.replace('.zip','.7z'),'42',discURL))
   assert.ok(!attachment(target.replace('.zip','.7z'),'42',sampleURL))
+  assert.ok(attachment(target.replace('.zip','.rar'),'42',discURL))
+  assert.ok(!attachment(target.replace('.zip','.rar'),'42',sampleURL))
   for(const invalid of [target+'&other=1',target.replace('static.',''),target.replace('42','43'),
     target.replace('test','..%252Ftest'),target+'.sh',target.replace('static.','user@static.')])
     assert.ok(!attachment(invalid,'42'))
@@ -638,4 +640,64 @@ test('7z format uses header checksums regardless of URL extension',async t=>{
   data[33]=1
   await assert.rejects(streamDisc(dir,[],discURL,async()=>responseFor(data)),/file_type/)
   await assert.rejects(streamDisc(dir,[],sampleURL,async()=>responseFor(data)),/protected/)
+})
+
+test('an HTML error disguised as an archive never becomes a saved file',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'queue-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const files=[]
+  const data=Buffer.from('<!DOCTYPE html><html><title>404 &mdash; Not Found</title></html>')
+  await assert.rejects(streamDisc(dir,files,discURL,async()=>responseFor(data)),/file_missing/)
+  assert.equal(files.length,0)
+})
+test('disc checks accept a known 7z footer but reject arbitrary trailing bytes',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'queue-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const data=Buffer.alloc(78)
+  Buffer.from('377abcaf271c','hex').copy(data)
+  data.writeBigUInt64LE(8n,20)
+  data.writeUInt32LE(crc32(data.subarray(32,40)),28)
+  data.writeUInt32LE(crc32(data.subarray(12,32)),8)
+  await assert.rejects(streamDisc(dir,[],discURL,async()=>responseFor(data)),/file_type/)
+  data.write('\x01torrent7z_0.9beta',60)
+  const f=await streamDisc(dir,[],discURL,async()=>responseFor(data))
+  assert.match(f.name,/\.7z$/)
+})
+test('RAR 4 header CRC, sizes and end marker must all agree',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'queue-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  function header(type,length,flags=0){
+    const buf=Buffer.alloc(length)
+    buf[2]=type
+    buf.writeUInt16LE(flags,3)
+    buf.writeUInt16LE(length,5)
+    buf.writeUInt16LE(crc32(buf.subarray(2))&65535,0)
+    return buf
+  }
+  const data=Buffer.concat([Buffer.from('526172211a0700','hex'),header(0x73,13),header(0x74,32,0x8000),header(0x7b,7)])
+  const f=await streamDisc(dir,[],discURL,async()=>responseFor(data))
+  assert.match(f.name,/\.rar$/)
+  await assert.rejects(streamDisc(dir,[],discURL,async()=>responseFor(data.subarray(0,-7))),/file_type/)
+  data[22]^=1
+  await assert.rejects(streamDisc(dir,[],discURL,async()=>responseFor(data)),/file_type/)
+})
+
+import {waitForAttachment} from './delayed.mjs'
+import {EventEmitter} from 'node:events'
+test('the exact Save Game response can report a missing file even while the page waits',async()=>{
+  const p=new EventEmitter()
+  const req={url:()=>sampleURL+'?download',method:()=>'POST',resourceType:()=>'xhr',
+    postData:()=>'mediaId=42',frame:()=>p}
+  Object.assign(p,{
+    url:()=>sampleURL, mainFrame:()=>p, waitForTimeout:async()=>{},
+    route:async(_,fn)=>{p.intercept=fn},unrouteAll:async()=>{delete p.intercept},
+    getByRole:()=>({getAttribute:async()=>'42',click:async()=>{
+      await p.intercept({request:()=>req,continue:async()=>{}})
+      p.emit('response',{request:()=>({}),status:()=>403})
+      p.emit('response',{request:()=>req,status:()=>404})
+    }})
+  })
+  await assert.rejects(waitForAttachment({page:p,open:async()=>({})},sampleURL),/file_missing/)
+  assert.equal(p.listenerCount('response'),0)
+  assert.equal(p.intercept,undefined)
 })

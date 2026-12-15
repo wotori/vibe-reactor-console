@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.21.2 — 2026-12-15
+
+- Check the actual format of disc attachments regardless of the link label. Support single-volume RAR 4 and 7z with a recognized trailing metadata record.
+- Recognize missing attachments at the button response and reject HTML 404 pages disguised as binary downloads. Incomplete list reports include a reason for each missing file.
+
 ## 0.21.1 — 2026-12-15
 
 - Recognize PlayStation media attachments explicitly labelled 7z. The on-disk format still comes from the validated archive header.

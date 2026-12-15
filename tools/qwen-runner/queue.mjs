@@ -37,7 +37,7 @@ export async function listStep(s,urls,model,browser,save,interrupted) {
     s.plans=[{proof:'files',criteria:listTask(urls),next:choice.status}]
     s.requireFiles=true
     s.downloadPlan={minimum:urls.length,targets:listTask(urls)}
-    s.queue??={attempts:{}}
+    s.queue??={attempts:{},archiveRevision:2}
     return 'planning'
   }
   if(!pending.length) {
@@ -55,7 +55,8 @@ export async function listStep(s,urls,model,browser,save,interrupted) {
   const ready=fresh.length?fresh:pending.filter(url=>(attempts[url]||0)<3)
   ready.sort((a,b)=>(attempts[a]||0)-(attempts[b]||0))
   if(!ready.length){
-    s.limitation='Сохранено '+(s.files?.length||0)+' из '+urls.length+'. Не получено:\n'+pending.join('\n')
+    const missing=pending.map(url=>url+' · '+(s.queue.failures?.[url]||'deferred'))
+    s.limitation='Сохранено '+(s.files?.length||0)+' из '+urls.length+'. Не получено:\n'+missing.join('\n')
     s.queue.attempts={}
     s.queue.decisions=(s.queue.decisions||[]).slice(-256)
     return 'incomplete'

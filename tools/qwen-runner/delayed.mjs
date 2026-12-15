@@ -14,10 +14,12 @@ export function attachment(url,media,page) {
   const u=new URL(url)
   let label=u.searchParams.get('attach')||''
   try {label=decodeURIComponent(label)}catch{return false}
+  // A disc link can have a different extension from its archive. The label is
+  // only a hint. streamDisc accepts only supported archive signatures.
   return u.origin==='https://static.romsgames.net' && !u.username && !u.password &&
     /^\/[a-zA-Z0-9_-]+\/output\.bin$/.test(u.pathname) &&
     !u.hash && u.searchParams.size===2 && u.searchParams.get('mediaId')===media &&
-    /^[^\x00-\x1f\/\\]{1,220}\.(?:zip|7z)$/i.test(label) &&
+    /^[^\x00-\x1f\/\\]{1,220}\.(?:zip|7z|rar)$/i.test(label) &&
     (/\.zip$/i.test(label) || (gamePage(page)&&page.includes('/playstation-rom-')))
 }
 
@@ -38,13 +40,14 @@ export async function waitForAttachment(reader,url,model) {
   const button=p.getByRole('button',{name:'Save Game',exact:true})
   const media=await button.getAttribute('data-media-id',{timeout:7000})
   if(!media||!/^\d{1,12}$/.test(media))throw Error('link')
-  let posted=false,deliver
+  let posted=false,deliver,post
   const result=new Promise(resolve=>{deliver=resolve})
   const intercept=async route=>{
     const req=route.request()
     if(req.frame()===p.mainFrame() && p.url()===url) {
       if(!posted && saveRequest(url,media,req)) {
         posted=true
+        post=req
         return route.continue()
       }
       if(posted && req.method()==='GET' && req.isNavigationRequest() && attachment(req.url(),media,url)){
@@ -56,15 +59,23 @@ export async function waitForAttachment(reader,url,model) {
     }
     return route.fallback()
   }
+  const checkStatus=response=>{
+    if(!post||response.request()!==post)return
+    if([404,410].includes(response.status()))deliver('file_missing')
+    if([401,403,407,429].includes(response.status()))deliver('file_access')
+  }
   let timeout
   await p.route('**/*',intercept)
+  p.on('response',checkStatus)
   try {
     await p.waitForTimeout(1600)
     await button.click({timeout:10000})
     const target=await Promise.race([result,new Promise(resolve=>{timeout=setTimeout(resolve,40000)})])
     if(!target)throw Error('file_timeout')
+    if(target==='file_access'||target==='file_missing')throw Error(target)
     return target
   }finally{
+    p.off('response',checkStatus)
     clearTimeout(timeout)
     await p.unrouteAll({behavior:'wait'})
   }

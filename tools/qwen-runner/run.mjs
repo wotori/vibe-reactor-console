@@ -200,11 +200,17 @@ async function main() {
   if(urls && s.queue) {
     // Resume explicitly picks up items the model deferred for later.
     for(const [index,url] of urls.entries()){
+      // An updated runner may recognize an archive the previous build rejected.
+      if(s.queue.failures?.[url]==='file_type' && s.queue.archiveRevision!==2){
+        delete s.queue.attempts[url]
+        delete s.queue.failures[url]
+      }
       if(s.queue.decisions?.findLast(d=>d.index===index)?.action==='defer'){
         delete s.queue.attempts[url]
         if(s.queue.failures)delete s.queue.failures[url]
       }
     }
+    s.queue.archiveRevision=2
   }
   if(urls && s.files?.length) {
     // Restore only intact items from this task's own checkpoint.

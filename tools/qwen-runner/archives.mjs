@@ -34,14 +34,48 @@ export function diskHash(path,bytes) {
   }finally{closeSync(fd)}
 }
 
+// Single-volume RAR 4. Walk only bounded headers, skipping packed bodies.
+// Reject encrypted headers, split volumes and truncated or unknown records.
+function rarEnvelope(fd,size){
+  let offset=7,files=0
+  for(let i=0;i<4096 && offset+7<=size;i++){
+    const prefix=read(fd,offset,7)
+    const type=prefix[2],flags=prefix.readUInt16LE(3),length=prefix.readUInt16LE(5)
+    if(length<7||offset+length>size||type<0x73||type>0x7b)return false
+    const header=read(fd,offset,length)
+    if((crc32(header.subarray(2))&65535)!==header.readUInt16LE(0))return false
+    if(i===0 && (type!==0x73||length<13||flags&0x81))return false
+    if(type===0x7b)return files>0 && !(flags&1) && offset+length===size
+    if(type===0x74){
+      if(length<32||!(flags&0x8000)||flags&7)return false
+      if((flags&0x100) && (length<40||header.readUInt32LE(32)))return false
+      files++
+    }
+    if(flags&0x8000){
+      if(length<11)return false
+      offset+=header.readUInt32LE(7)
+    }
+    offset+=length
+  }
+  return false
+}
+
 export function archiveType(fd,size) {
   if(size<32||size>discLimit)throw Error('file_size')
   const header=read(fd,0,32)
+  if(/^\s*(?:<!doctype html|<html)/i.test(header.toString('latin1'))){
+    const page=read(fd,0,Math.min(size,4096)).toString('latin1')
+    throw Error(/\b404\b[\s\S]{0,80}not found/i.test(page)?'file_missing':'file_page')
+  }
+  if(header.subarray(0,7).toString('hex')==='526172211a0700' && rarEnvelope(fd,size))return 'rar'
   if(header.subarray(0,6).toString('hex')==='377abcaf271c'){
     const offset=Number(header.readBigUInt64LE(12))+32
     const length=Number(header.readBigUInt64LE(20))
+    // Some 7z producers append a fixed 38-byte record after the next header.
+    const padding=size-offset-length
+    const trailer=padding===38 && read(fd,size-18,18).equals(Buffer.from('\x01torrent7z_0.9beta'))
     if(crc32(header.subarray(12))===header.readUInt32LE(8) && length>0 && length<=4*1024**2 &&
-       offset+length===size && crc32(read(fd,offset,length))===header.readUInt32LE(28))return '7z'
+       (padding===0||trailer) && crc32(read(fd,offset,length))===header.readUInt32LE(28))return '7z'
   }
   if(header.readUInt32LE(0)===0x04034b50){
     const n=Math.min(size,65557)
@@ -54,10 +88,11 @@ export function archiveType(fd,size) {
 export function transferSize(response,start){
   const {statusCode,headers}=response
   const remaining=Number(headers['content-length'])
+  if([404,410].includes(statusCode))throw Error('file_missing')
   if([401,403,407,429].includes(statusCode))throw Error('file_access')
   if(!Number.isSafeInteger(remaining)||remaining<=0||start+remaining>discLimit)throw Error('file_size')
   if(start?statusCode!==206||headers['content-range']!=='bytes '+start+'-'+(start+remaining-1)+'/'+(start+remaining):statusCode!==200)throw Error('navigation')
-  if(!/^application\/(zip|x-7z-compressed|octet-stream|x-zip-compressed)(;|$)/i.test(headers['content-type']||''))throw Error('file_type')
+  if(!/^application\/(zip|x-7z-compressed|x-rar-compressed|vnd[.]rar|octet-stream|x-zip-compressed)(;|$)/i.test(headers['content-type']||''))throw Error('file_type')
   return start+remaining
 }
 
