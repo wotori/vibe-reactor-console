@@ -1,4 +1,5 @@
 //! The source panel and labels share a single instanced draw, after the reactor.
+use crate::Mode;
 const ATLAS_W: u32 = 512;
 const ATLAS_H: u32 = 572;
 // JetBrains Mono v2.304, rasterized at 32 px. See assets/JetBrainsMono-OFL.txt.
@@ -15,7 +16,15 @@ const AMBER: Color = [0.99, 0.56, 0.25, 1.0];
 const LEMON: Color = [1.0, 0.89, 0.32, 1.0];
 const BLUE: Color = [0.34, 0.61, 0.78, 1.0];
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action {
+    Switch(Mode),
+    Agent(String),
+}
+
 pub struct HudInfo<'a> {
+    pub code_time: f32,
+    pub agent_error: bool,
     pub wireframe: bool,
     pub active: usize,
     pub latest: Option<&'a str>,
@@ -146,12 +155,18 @@ fn glyph_slot(c: char) -> usize {
     }
 }
 
+fn action_at(targets: &[([f32; 4], Action)], [px, py]: [f32; 2]) -> Option<&Action> {
+    targets.iter().find_map(|([x, y, w, h], cmd)| {
+        (px >= *x && px < x + w && py >= *y && py < y + h).then_some(cmd)
+    })
+}
+
 type Instance = [f32; 12];
 
 struct Paint<'a> {
     size: [f32; 2],
     output: &'a mut Vec<Instance>,
-    targets: &'a mut Vec<([f32; 4], String)>,
+    targets: &'a mut Vec<([f32; 4], Action)>,
 }
 
 impl Paint<'_> {
@@ -243,7 +258,52 @@ impl Paint<'_> {
             w - offset - 2.0,
         );
         if !action.is_empty() {
-            self.targets.push((rect, action));
+            self.targets.push((rect, Action::Agent(action)));
+        }
+    }
+
+    fn modes(&mut self, x: f32, y: f32, width: f32, active: Mode) {
+        let cell = (width - 4.0) * 0.5;
+        for (i, (mode, title, key)) in [
+            (Mode::Simulator, "Имитатор", "1"),
+            (Mode::Agent, "Агент", "2"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let left = x + i as f32 * (cell + 4.0);
+            let rect = [left, y, cell, 32.0];
+            let selected = mode == active;
+            let accent = if selected { MINT } else { TEXT };
+            self.solid(
+                rect,
+                if selected {
+                    [0.012, 0.075, 0.064, 1.0]
+                } else {
+                    LINE
+                },
+            );
+            if selected {
+                self.solid([left, y + 30.0, cell, 2.0], MINT);
+            } else {
+                self.targets.push((rect, Action::Switch(mode)));
+            }
+            let title = if cell >= 96.0 {
+                title
+            } else if cell >= 68.0 {
+                if mode == Mode::Simulator {
+                    "Код"
+                } else {
+                    "Агент"
+                }
+            } else {
+                ""
+            };
+            let label_w = title.chars().count() as f32 * 13.0 * ADVANCE;
+            let start = left + (cell - label_w - if title.is_empty() { 17.0 } else { 25.0 }) * 0.5;
+            self.solid([start, y + 7.0, 17.0, 17.0], BACKGROUND);
+            self.text(start + 5.0, y + 10.0, 11.0, key, accent, 10.0);
+            self.text(start + 25.0, y + 9.0, 13.0, title, accent, label_w + 1.0);
         }
     }
 
@@ -311,7 +371,8 @@ impl Paint<'_> {
                 if live { MINT } else { MUTED },
                 68.0,
             );
-            self.targets.push((rect, format!("select:{id}")));
+            self.targets
+                .push((rect, Action::Agent(format!("select:{id}"))));
             top += 30.0;
         }
         top += 7.0;
@@ -526,7 +587,7 @@ impl Paint<'_> {
         }
     }
 
-    fn panel(&mut self, scene: [f32; 4], sources: &[Source], time: f32, info: &HudInfo<'_>) {
+    fn panel(&mut self, scene: [f32; 4], sources: &[Source], info: &HudInfo<'_>) {
         let [sx, sy, sw, sh] = scene;
         let [w, h] = self.size;
         let (top, pw, ph) = if sx > 0.0 {
@@ -582,10 +643,19 @@ impl Paint<'_> {
                 sw - pad * 2.0 - 13.0,
             );
         }
-        if inner < 52.0 || ph < 102.0 {
+        if inner < 52.0 || ph < pad + 32.0 {
             return;
         }
-
+        let mode = if info.qwen.is_some() {
+            Mode::Agent
+        } else {
+            Mode::Simulator
+        };
+        self.modes(pad, top + pad, inner, mode);
+        let (top, ph) = (top + 46.0, ph - 46.0);
+        if ph < 90.0 {
+            return;
+        }
         if let Some(frame) = info.qwen {
             let height = ph - 2.0 * pad;
             let used = self.chats(frame, [pad, top + pad, inner, height]);
@@ -594,18 +664,21 @@ impl Paint<'_> {
             }
             return;
         }
+        let time = info.code_time;
         let (source, cursor) = select_source(sources, time);
         self.solid([pad, top + pad + 4.0, 13.0, 2.0], MINT);
         self.text(
             pad + 21.0,
             top + pad,
             11.0,
-            if source.local {
-                "SOURCE / LOCAL FILE"
+            if info.agent_error {
+                "Не удалось запустить Python"
+            } else if source.local {
+                "DEMO / LOCAL FILE"
             } else {
-                "SOURCE / BUNDLED"
+                "DEMO / BUNDLED"
             },
-            MINT,
+            if info.agent_error { AMBER } else { MINT },
             inner - 21.0,
         );
         self.text(pad, top + pad + 23.0, 17.0, &source.name, TEXT, inner);
@@ -708,7 +781,7 @@ pub struct Hud {
     pipeline: wgpu::RenderPipeline,
     atlas_group: wgpu::BindGroup,
     instances: Vec<Instance>,
-    targets: Vec<([f32; 4], String)>,
+    targets: Vec<([f32; 4], Action)>,
     vertices: wgpu::Buffer,
 }
 
@@ -833,10 +906,12 @@ impl Hud {
         }
     }
 
-    pub fn action(&self, [px, py]: [f32; 2]) -> Option<&str> {
-        self.targets.iter().find_map(|([x, y, w, h], cmd)| {
-            (px >= *x && px < x + w && py >= *y && py < y + h).then_some(cmd.as_str())
-        })
+    pub fn clear_targets(&mut self) {
+        self.targets.clear();
+    }
+
+    pub fn action(&self, cursor: [f32; 2]) -> Option<&Action> {
+        action_at(&self.targets, cursor)
     }
 
     pub fn set_source(&mut self, name: String, text: String) {
@@ -849,7 +924,6 @@ impl Hud {
         queue: &wgpu::Queue,
         size: [u32; 2],
         scale: f32,
-        time: f32,
         info: &HudInfo<'_>,
     ) {
         let scale = scale.max(0.5);
@@ -863,7 +937,6 @@ impl Hud {
         paint.panel(
             scene_rect(size, scale).map(|v| v as f32 / scale),
             &self.sources,
-            time,
             info,
         );
         let bytes = bytemuck::cast_slice(&self.instances);
@@ -897,6 +970,70 @@ mod tests {
     }
 
     #[test]
+    fn switching_modes_is_local_and_only_agent_exposes_chat_commands() {
+        let frame = crate::qwen::Snapshot::fixture(serde_json::json!({
+            "chats":[{"id":"draft","name":"Fixture"}], "selected":"draft"
+        }));
+        let source =
+            Source::from_lines("example.rs", ["fn main() {}"].into_iter().enumerate(), true);
+        for size in [[1220, 760], [900, 1200], [700, 480]] {
+            let scale = if size[0] == 900 { 2.0 } else { 1.0 };
+            let scene = scene_rect(size, scale).map(|v| v as f32 / scale);
+            let size = size.map(|v| v as f32 / scale);
+            let (width, top) = if scene[0] > 0.0 {
+                (scene[0], 0.0)
+            } else {
+                (size[0], scene[3])
+            };
+            let left = [width * 0.25, top + 34.0];
+            let right = [width * 0.75, top + 34.0];
+            for agent in [false, true] {
+                let mut targets = Vec::new();
+                let mut instances = Vec::new();
+                let info = HudInfo {
+                    code_time: 0.25,
+                    wireframe: false,
+                    agent_error: false,
+                    active: 0,
+                    latest: None,
+                    api: "OFF",
+                    demo: false,
+                    qwen: agent.then_some(&frame),
+                };
+                let mut paint = Paint {
+                    size,
+                    output: &mut instances,
+                    targets: &mut targets,
+                };
+                // Agent must work with no simulator text at all.
+                let sources = if agent {
+                    &[][..]
+                } else {
+                    std::slice::from_ref(&source)
+                };
+                paint.panel(scene, sources, &info);
+                if agent {
+                    assert_eq!(
+                        action_at(&targets, left),
+                        Some(&Action::Switch(Mode::Simulator))
+                    );
+                    assert_eq!(action_at(&targets, right), None);
+                    assert!(targets.iter().any(
+                        |(_, action)| matches!(action, Action::Agent(cmd) if cmd == "new:draft")
+                    ));
+                } else {
+                    assert_eq!(
+                        action_at(&targets, right),
+                        Some(&Action::Switch(Mode::Agent))
+                    );
+                    assert_eq!(action_at(&targets, left), None);
+                    assert_eq!(targets.len(), 1);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn chat_buttons_target_only_the_selected_runner() {
         let mut targets = Vec::new();
         let mut instances = Vec::new();
@@ -919,12 +1056,16 @@ mod tests {
             "result:default",
             "files:default",
         ] {
-            assert!(targets.iter().any(|(_, v)| v == op));
+            assert!(
+                targets
+                    .iter()
+                    .any(|(_, v)| matches!(v, Action::Agent(cmd) if cmd == op))
+            );
         }
         assert!(
             !targets
                 .iter()
-                .any(|(_, v)| v.starts_with("start:") || v == "pause:other")
+                .any(|(_, v)| matches!(v, Action::Agent(cmd) if cmd.starts_with("start:") || cmd == "pause:other"))
         );
         for ([x, y, w, h], _) in targets {
             assert!(x >= 23. && x + w <= 428. && y >= 23. && y + h <= height + 23.);

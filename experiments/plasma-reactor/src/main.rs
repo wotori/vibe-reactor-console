@@ -17,6 +17,21 @@ use winit::{
 
 type AppError = Box<dyn Error>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Simulator,
+    Agent,
+}
+
+impl Mode {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Simulator => "Имитатор · Plasma Reactor · DEV/OS",
+            Self::Agent => "Агент Qwen · Plasma Reactor · DEV/OS",
+        }
+    }
+}
+
 struct Inputs {
     wireframe: bool,
     mock_events: bool,
@@ -37,18 +52,23 @@ struct Reactor {
     server: Option<events::EventServer>,
     qwen: Option<qwen::Feed>,
     api_label: String,
-    signals: signals::EventSignals,
+    mode: Mode,
+    agent_error: bool,
+    code_time: f32,
+    simulator_signals: signals::EventSignals,
+    agent_signals: signals::EventSignals,
     mock_clock: Option<signals::DemoClock>,
 }
 
 impl Reactor {
     fn open(event_loop: &ActiveEventLoop, inputs: Inputs) -> Result<Self, AppError> {
+        let mode = if inputs.qwen.is_some() {
+            Mode::Agent
+        } else {
+            Mode::Simulator
+        };
         let attributes = Window::default_attributes()
-            .with_title(if inputs.qwen.is_some() {
-                "Qwen · Plasma Reactor · DEV/OS"
-            } else {
-                "Plasma Reactor · DEV/OS"
-            })
+            .with_title(mode.title())
             .with_inner_size(if inputs.qwen.is_some() {
                 LogicalSize::new(1220.0, 760.0)
             } else {
@@ -78,9 +98,42 @@ impl Reactor {
             server: inputs.server,
             qwen: inputs.qwen,
             api_label,
-            signals: Default::default(),
+            mode,
+            agent_error: false,
+            code_time: 0.0,
+            simulator_signals: Default::default(),
+            agent_signals: Default::default(),
             mock_clock: inputs.mock_events.then(|| signals::DemoClock::new(now)),
         })
+    }
+
+    fn agent(&self) -> Option<&qwen::Feed> {
+        self.qwen.as_ref().filter(|_| self.mode == Mode::Agent)
+    }
+
+    fn switch(&mut self, mode: Mode) {
+        if mode == self.mode {
+            return;
+        }
+        // Keep the same sampler and chat selection across switches. Only an
+        // explicit visit to Agent can attach it from a simulator launch.
+        if mode == Mode::Agent && self.qwen.is_none() {
+            match qwen::Feed::start(std::ffi::OsStr::new("")) {
+                Ok(feed) => self.qwen = Some(feed),
+                Err(error) => {
+                    eprintln!("Could not attach Qwen sampler: {error}");
+                    self.agent_error = true;
+                    self.request_frame();
+                    return;
+                }
+            }
+        }
+        self.agent_error = false;
+        self.mode = mode;
+        self.window.set_title(mode.title());
+        self.impulse = 0.0;
+        self.renderer.reset_view();
+        self.request_frame();
     }
 
     fn request_frame(&self) {
@@ -99,36 +152,50 @@ impl Reactor {
         let dt = (now - self.last_frame).as_secs_f32().min(0.05);
         self.last_frame = now;
         self.time += dt;
+        if self.mode == Mode::Simulator {
+            self.code_time += dt;
+        }
         let mock_event = self.mock_clock.as_mut().and_then(|clock| clock.poll(now));
         let inbox = std::iter::from_fn(|| self.server.as_ref()?.try_recv()).take(64);
         for event in inbox.chain(mock_event) {
-            self.signals
+            self.simulator_signals
                 .insert(&event.id, &event.source, event.demo, event.received_at);
-            if now
-                .saturating_duration_since(event.received_at)
-                .as_secs_f32()
-                < 1.0
+            if self.mode == Mode::Simulator
+                && now
+                    .saturating_duration_since(event.received_at)
+                    .as_secs_f32()
+                    < 1.0
             {
                 self.impulse = 1.0;
             }
         }
         if let Some(feed) = &mut self.qwen
-            && feed.update(&mut self.signals, now)
+            && feed.update(&mut self.agent_signals, now)
+            && self.mode == Mode::Agent
         {
             self.impulse = 1.0;
         }
-        self.signals.update(now);
-        let latest = self.signals.latest();
+        let (signals, qwen) = match self.mode {
+            Mode::Simulator => (&mut self.simulator_signals, None),
+            Mode::Agent => (
+                &mut self.agent_signals,
+                self.qwen.as_ref().map(|feed| &feed.frame),
+            ),
+        };
+        signals.update(now);
+        let latest = signals.latest();
         let info = hud::HudInfo {
             wireframe: self.wireframe,
-            active: self.signals.len(),
+            active: signals.len(),
             latest: latest.map(|(source, _)| source),
             demo: latest.is_some_and(|(_, demo)| demo),
             api: &self.api_label,
-            qwen: self.qwen.as_ref().map(|feed| &feed.frame),
+            qwen,
+            code_time: self.code_time,
+            agent_error: self.agent_error,
         };
         self.renderer
-            .draw(self.time, dt, self.impulse, &self.signals.slots(now), &info)?;
+            .draw(self.time, dt, self.impulse, &signals.slots(now), &info)?;
         self.impulse *= (-2.2 * dt).exp();
         self.request_frame();
         Ok(())
@@ -167,7 +234,7 @@ impl ApplicationHandler for App {
             return;
         }
         match event {
-            WindowEvent::CursorMoved { position, .. } if reactor.qwen.is_some() => {
+            WindowEvent::CursorMoved { position, .. } => {
                 let point = position.to_logical::<f32>(reactor.window.scale_factor());
                 let cursor = [point.x, point.y];
                 reactor.cursor = Some(cursor);
@@ -184,13 +251,15 @@ impl ApplicationHandler for App {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } => {
-                if let (Some(cursor), Some(feed)) = (reactor.cursor, &reactor.qwen)
-                    && let Some(action) = reactor.renderer.action(cursor)
-                {
-                    feed.send(action);
+            } => match reactor.cursor.and_then(|p| reactor.renderer.action(p)) {
+                Some(hud::Action::Switch(mode)) => reactor.switch(*mode),
+                Some(hud::Action::Agent(command)) => {
+                    if let Some(feed) = reactor.agent() {
+                        feed.send(command);
+                    }
                 }
-            }
+                None => {}
+            },
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput {
                 event:
@@ -203,16 +272,21 @@ impl ApplicationHandler for App {
                     },
                 ..
             } => match logical_key {
+                _ if physical_key == PhysicalKey::Code(KeyCode::Digit1) => {
+                    reactor.switch(Mode::Simulator)
+                }
+                _ if physical_key == PhysicalKey::Code(KeyCode::Digit2) => {
+                    reactor.switch(Mode::Agent)
+                }
                 _ if reactor
-                    .qwen
-                    .as_ref()
+                    .agent()
                     .is_some_and(|feed| !feed.frame.chats().is_empty())
                     && matches!(
                         physical_key,
                         PhysicalKey::Code(KeyCode::KeyN | KeyCode::ArrowUp | KeyCode::ArrowDown)
                     ) =>
                 {
-                    let feed = reactor.qwen.as_ref().unwrap();
+                    let feed = reactor.agent().unwrap();
                     if physical_key == PhysicalKey::Code(KeyCode::KeyN) {
                         feed.send(&feed.frame.target("new"));
                     } else {
@@ -228,7 +302,7 @@ impl ApplicationHandler for App {
                     }
                 }
                 _ if physical_key == PhysicalKey::Code(KeyCode::KeyH) => {
-                    if let Some(feed) = &reactor.qwen {
+                    if let Some(feed) = reactor.agent() {
                         feed.suggest();
                     }
                 }
@@ -237,9 +311,11 @@ impl ApplicationHandler for App {
                     reactor.request_frame();
                 }
                 Key::Named(NamedKey::Escape) => event_loop.exit(),
-                Key::Named(NamedKey::Space) if reactor.qwen.is_none() => reactor.impulse = 1.0,
+                Key::Named(NamedKey::Space) if reactor.mode == Mode::Simulator => {
+                    reactor.impulse = 1.0
+                }
                 Key::Named(NamedKey::Enter) => {
-                    if let Some(feed) = &reactor.qwen {
+                    if let Some(feed) = reactor.agent() {
                         feed.toggle_browser();
                     }
                 }

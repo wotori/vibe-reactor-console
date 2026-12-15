@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.22.0 — 2026-12-15
+
+- Plasma Reactor 0.7.0 has two views in one window. Click **Имитатор** (1) for animated source code or **Агент** (2) for Qwen. Switching preserves the typing position and selected chat and leaves running or paused jobs alone.
+- The simulator attaches the private Qwen sampler only when you first open Agent. Each view has its own tracers and controls.
+
 ## 0.21.3 — 2026-12-15
 
 - When resuming one large disc download, Qwen can choose a stream or bounded parallel ranges on servers with a strong ETag. The reader rejects changed or mismatched responses and writes only contiguous bytes. Slow disc transfers have a longer deadline.

@@ -11,7 +11,8 @@ const USAGE: &str = "plasma-reactor [--wireframe] [--mock-events] [--listen PORT
     --wireframe    Start with the wireframe material\n\
     --listen PORT  Receive work.message events on 127.0.0.1\n\
     --source FILE  Type this local UTF-8 file in the source panel\n\
-    W  Switch plasma/wireframe     Tab  Toggle the source panel     Space  Pulse     Esc  Quit";
+    1  Code simulator     2  Qwen agent     Tab  Toggle panel\n\
+    W  Switch plasma/wireframe     Space  Pulse     Esc  Quit";
 
 #[derive(Default)]
 pub struct Options {

@@ -14,6 +14,17 @@ Press **W** to switch between plasma and wireframe in either view. To start with
 
 The default source is a snapshot of the WGSL files compiled into the binary. Add `--source devos/bindings.py` to type a UTF-8 file from disk instead (up to 512 KiB, read at startup). Omit `--listen` to run offline.
 
+### Two views in one window
+
+Click the tabs at the top of the panel or press **1** or **2** in the reactor window.
+If the panel is hidden, **Tab** brings it back.
+
+- **1 · Имитатор** types code from the bundled shaders or your local file. This is the default. The typing position is saved while you watch the agent.
+- **2 · Агент** follows QwenRunner. **Qwen-Plasma.command** and `--qwen` open this view first. From the simulator, the first visit starts the local Python sampler for the default task. The sampler stays attached so the selected chat and progress are available when you return.
+
+Switching views never starts, pauses or resumes a task. Chat controls only work in Agent.
+An explicitly enabled event listener stays open in both views. Mock and API tracers appear only in the simulator, and Qwen tracers appear only in Agent.
+
 ### Watch QwenRunner
 
 Open **Qwen-Plasma.command** on macOS. From the repository root the equivalent is

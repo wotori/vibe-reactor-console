@@ -25,6 +25,7 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     history: [TrailTarget; 2],
     previous: usize,
+    clear_trails: bool,
     simulate: wgpu::ComputePipeline,
     fade: wgpu::RenderPipeline,
     streaks: wgpu::RenderPipeline,
@@ -428,6 +429,7 @@ impl Renderer {
             sampler,
             history,
             previous: 0,
+            clear_trails: true,
             simulate,
             fade,
             streaks,
@@ -442,15 +444,21 @@ impl Renderer {
         })
     }
 
-    pub fn action(&self, cursor: [f32; 2]) -> Option<&str> {
+    pub fn action(&self, cursor: [f32; 2]) -> Option<&crate::hud::Action> {
         if !self.show_hud {
             return None;
         }
         self.hud.action(cursor)
     }
 
+    pub fn reset_view(&mut self) {
+        self.hud.clear_targets();
+        self.clear_trails = true;
+    }
+
     pub fn toggle_hud(&mut self) {
         self.show_hud = !self.show_hud;
+        self.hud.clear_targets();
         self.resize(self.window.inner_size());
     }
 
@@ -470,6 +478,7 @@ impl Renderer {
         {
             return;
         }
+        self.hud.clear_targets();
         self.minimized = false;
         self.viewport = viewport;
         self.config.width = size.width;
@@ -534,7 +543,6 @@ impl Renderer {
                 &self.queue,
                 [self.config.width, self.config.height],
                 self.window.scale_factor() as f32,
-                time,
                 info,
             );
         }
@@ -556,10 +564,13 @@ impl Renderer {
                 "advect trails and add streaks",
                 &self.history[next].view,
             );
-            pass.set_pipeline(&self.fade);
             pass.set_bind_group(0, &self.frame_group, &[]);
-            pass.set_bind_group(1, &self.history[self.previous].sample, &[]);
-            pass.draw(0..3, 0..1);
+            if !self.clear_trails {
+                pass.set_pipeline(&self.fade);
+                pass.set_bind_group(1, &self.history[self.previous].sample, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            self.clear_trails = false;
             pass.set_pipeline(&self.streaks);
             pass.set_vertex_buffer(0, self.particles.slice(..));
             pass.draw(0..6, 0..PARTICLE_COUNT);
