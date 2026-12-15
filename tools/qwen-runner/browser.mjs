@@ -31,6 +31,29 @@ export function validURL(value) {
   } catch { return false }
 }
 
+export function publicURL(value){
+  if(typeof value!=='string'||!value.startsWith('https://')||/[\s\\\x00-\x1f]/.test(value))return false
+  if(!validURL(value)||value.length>4096) return false
+  try{
+    const u=new URL(value)
+    if(/(?:\/users\/|[^\s\/@]+@[^\s\/@]+\.[a-z]+)/i.test(decodeURIComponent(value)))return false
+    if(/[?&](?:access_token|password|secret|session|auth|api_key|key|token|signature|x-amz-signature)=/i.test(decodeURIComponent(u.search)))return false
+    return !/(?:[/?&=])(delete|remove|destroy|erase|wipe|formatdisk|revoke|unsubscribe|logout|purchase|pay|checkout|confirm|send|submit|subscribe|order|login|signout|upload)(?:[/?&=#]|$)/i.test(decodeURIComponent(value))
+  }catch{return false}
+}
+
+// Evaluated in the isolated browser. Never accept selectors, script or form
+// data from the model. Recheck the same handle immediately before clicking.
+function controlLabel(el) {
+  if(el.form||el.closest('a,form,[role=form],[inert],[aria-disabled=true],[aria-hidden=true]')||
+     el.matches(':disabled,[formaction]')||!el.checkVisibility({opacityProperty:true,visibilityProperty:true}))return ''
+  const label=(el.innerText||el.getAttribute('aria-label')||el.title||'').trim().replace(/\s+/g,' ')
+  if(!label||label.length>96||/pay|buy|order|delete|remove|upload|send|subscribe|login|register|sign[ -]?in|confirm|install|purchase|cart|checkout|verify|captcha|удал|купить|оплат|войти|отправ|подпис|установ|支付|购买|登录/i.test(label))return ''
+  return /\b(?:download|save|get file|show more|load more|expand|next|mirror|export)\b|скачать|загрузить|сохранить|показать ещё|далее|下载|展开|更多/i.test(label)?label:''
+}
+const controls='button,[role=button]'
+const blockedStatus=status=>[401,403,407,429].includes(status)
+
 // Resolve each tunnel once, check the address and connect to that address directly.
 async function tunnel() {
   // Some macOS VPNs use the benchmarking range as a virtual DNS pool.
@@ -143,27 +166,42 @@ export class Reader {
     await this.context.routeWebSocket('**/*',ws=>ws.close())
     await this.context.route('**/*',route=>{
       const req=route.request()
+      // A timed button can try to navigate directly to a file. Present
+      // that destination to the model before making a separate bounded GET.
+      if(this.capture && req.isNavigationRequest() && req.frame()===this.page.mainFrame()){
+        if(req.method()==='GET' && publicURL(req.url()))this.proposed??=req.url()
+        // 204 leaves the current document and its timer alive in Chrome.
+        return route.fulfill({status:204})
+      }
       const methodOk=['GET','HEAD'].includes(req.method()) ||
         (req.method()==='POST' && this.verificationOrigin && this.page &&
         new URL(this.page.url()).origin===this.verificationOrigin && verificationPost(req.url(),this.verificationOrigin))
       const ok=methodOk && validURL(req.url()) &&
+        (!(this.capture || req.isNavigationRequest()) || !!this.verificationOrigin || publicURL(req.url())) &&
         !['media','ping','eventsource'].includes(req.resourceType())
       return ok ? route.continue() : route.abort()
     })
     this.page=await this.context.newPage()
     this.context.on('page',p=>{if (p!==this.page) p.close().catch(()=>{})})
     this.page.on('dialog',d=>d.dismiss().catch(()=>{}))
+    // Some buttons create an <a download> instead of navigating. Browser
+    // downloads stay disabled. Only expose the vetted URL as a new choice.
+    this.page.on('download',download=>{
+      if(this.capture && publicURL(download.url()))this.proposed??=download.url()
+    })
     this.page.setDefaultTimeout(12000)
     this.cdp=await this.context.newCDPSession(this.page)
     this.windowId=(await this.cdp.send('Browser.getWindowForTarget')).windowId
     await this.windowState(this.visible?'normal':'minimized')
     this.page.on('response',response=>{
       const request=response.request()
-      if(request.isNavigationRequest() && request.frame()===this.page.mainFrame()) this.mainStatus=response.status()
+      if(!this.capture && request.isNavigationRequest() && request.frame()===this.page.mainFrame()) this.mainStatus=response.status()
     })
   }
   async open(url) {
-    if (!validURL(url) || url.length>4096) throw Error('invalid_url')
+    if (!publicURL(url)) throw Error('invalid_url')
+    this.capture=false
+    this.proposed=null
     await this.init()
     let response
     this.mainStatus=0
@@ -197,9 +235,38 @@ export class Reader {
       if(e.message==='challenge') this.skipped.add(host)
       throw e
     })
+    return this.snapshot(handled ? this.mainStatus : response?.status()||this.mainStatus)
+  }
+  async interact(previous,action,id) {
+    const p=this.page
+    if(!p||p.isClosed()||this.verificationOrigin||p.url()!==previous.url||!publicURL(p.url()))throw Error('navigation')
+    if(blockedStatus(this.mainStatus))throw Error('file_access')
+    if(await inspectChallenge(p)!=='clear')throw Error('challenge')
+    if(action==='click'){
+      const item=previous.buttons?.[id-1]
+      if(!item||!Number.isInteger(id)||!Number.isInteger(item.index)||item.index<0||item.index>=80)throw Error('link')
+      const el=await p.locator(controls).nth(item.index).elementHandle({timeout:1600})
+      try {
+        const label=await el.evaluate(controlLabel)
+        if(!label||label!==item.name||p.url()!==previous.url)throw Error('link')
+        this.capture=true
+        this.proposed=null
+        await el.click({timeout:4000})
+      } finally {await el.dispose()}
+      await delay(350)
+    }else if(action==='wait'){
+      await delay(id===10?10000:3000)
+    }else throw Error('protected')
+    if(!publicURL(p.url()))throw Error('navigation')
+    if(blockedStatus(this.mainStatus))throw Error('file_access')
+    if(await inspectChallenge(p)!=='clear')throw Error('challenge')
+    return this.snapshot(this.mainStatus)
+  }
+  async snapshot(status) {
+    const p=this.page
     const data=await p.locator('body').evaluate(body=>{
       const links=[]
-      const direct=/\.(?:pdf|txt|csv|json|png|jpe?g|gif|webp|mp3|mp4|m4a|ogg|flac|wav)(?:[?#]|$)/i
+      const direct=/\.(?:pdf|txt|csv|json|zip|png|jpe?g|gif|webp|mp3|mp4|m4a|ogg|flac|wav)(?:[?#]|$)/i
       const add=(url,name,file)=>{
         if(!url?.startsWith('https://')||links.some(l=>l.url===url)) return
         links.push({name:(name||new URL(url).pathname.split('/').at(-1)||'link').slice(0,125),url,file:!!file})
@@ -219,15 +286,23 @@ export class Reader {
       }
       return {title:document.title.slice(0,200),text:body.innerText.slice(0,150000),links}
     },undefined,{timeout:9000})
-    data.url=p.url()
-    if(handled) {
-      const url=new URL(data.url)
-      for(const key of [...url.searchParams.keys()]) if(/captcha|challenge|token|^cf_|^__cf/i.test(key)) url.searchParams.delete(key)
-      data.url=url.href
-    }
+    const url=new URL(p.url())
+    for(const key of [...url.searchParams.keys()]) if(/captcha|challenge|token|^cf_|^__cf/i.test(key)) url.searchParams.delete(key)
+    data.url=url.href
     if (!validURL(data.url)) throw Error('navigation')
-    data.status=handled ? this.mainStatus : response?.status()||0
-    data.links=data.links.filter(l=>validURL(l.url)&&l.url.length<=4096)
+    data.status=status
+    data.links=data.links.filter(l=>publicURL(l.url))
+    if(this.proposed && !data.links.some(l=>l.url===this.proposed))
+      data.links.unshift({name:'Button destination',url:this.proposed,file:true})
+    data.buttons=[]
+    if(!blockedStatus(status)){
+      const items=p.locator(controls)
+      const count=Math.min(80,await items.count())
+      for(let index=0;index<count && data.buttons.length<20;index++){
+        const name=await items.nth(index).evaluate(controlLabel,undefined,{timeout:800}).catch(()=>'')
+        if(name)data.buttons.push({name,index})
+      }
+    }
     data.text=data.text.replace(/[ \t]+/g,' ').replace(/\n\s*\n/g,'\n').trim()
     return data
   }

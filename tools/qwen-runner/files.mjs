@@ -1,4 +1,4 @@
-import {catalogPage,catalogDownload} from './catalog.mjs'
+import {buildLink,catalogPage,catalogDownload} from './catalog.mjs'
 import {discPage,discLimit,diskHash,streamDisc} from './archives.mjs'
 import {gamePage,waitForAttachment,zipEnvelope} from './delayed.mjs'
 import {mkdirSync,writeFileSync,lstatSync,readFileSync} from 'node:fs'
@@ -8,9 +8,11 @@ import {createHash} from 'node:crypto'
 import {get} from 'node:https'
 import {lookup} from 'node:dns/promises'
 import {isIPv4} from 'node:net'
-import {external,validURL} from './browser.mjs'
+import {external,publicURL as fileURL} from './browser.mjs'
 
 const MB=1024*1024
+// A generic link reached from a disc page still uses the ordinary limits.
+const discRecord=f=>discPage(f.url)&&(!f.source||f.source===f.url)
 const hash=data=>createHash('sha256').update(data).digest('hex')
 export function fileType(data,mime){
   if(!data.length||data.length>64*MB) throw Error('file_size')
@@ -34,16 +36,10 @@ export function fileType(data,mime){
   }
   throw Error('file_type')
 }
-export function fileURL(value){
-  if(!validURL(value)||value.length>4096) return false
-  try{
-    const u=new URL(value)
-    if(/[?&](?:access_token|password|secret|session|auth|api_key|token)=/i.test(u.search))return false
-    return !/(?:[/?&=])(delete|destroy|erase|wipe|formatdisk|revoke|unsubscribe|logout|purchase|pay|checkout|confirm|send)(?:[/?&=#]|$)/i.test(decodeURIComponent(value))
-  }catch{return false}
-}
-async function pinnedGet(url,signal,headers){
-  if(!fileURL(url)) throw Error('protected')
+export {publicURL as fileURL} from './browser.mjs'
+// Only a prevalidated catalog mirror can carry a temporary signature.
+async function pinnedGet(url,signal,headers,catalog){
+  if(!fileURL(url) && !(catalog && buildLink(catalog,url) && fileURL(url.split("?")[0]))) throw Error('protected')
   const host=new URL(url).hostname
   const {address}=await lookup(host,{family:4})
   if(!external(address)){
@@ -60,9 +56,9 @@ async function pinnedGet(url,signal,headers){
   })
 }
 const referer={Referer:'https://www.romsgames.net/'}
-async function fetchFile(url,remaining,signal,zip=false){
+async function fetchFile(url,remaining,signal,zip=false,catalog){
   if(remaining<0)throw Error('protected')
-  const response=await pinnedGet(url,signal,zip==='game'?referer:{})
+  const response=await pinnedGet(url,signal,zip==='game'?referer:{},catalog)
   if([301,302,303,307,308].includes(response.statusCode)&&response.headers.location){
     response.destroy()
     return fetchFile(new URL(response.headers.location,url).href,remaining-1,signal)
@@ -84,7 +80,7 @@ async function fetchFile(url,remaining,signal,zip=false){
   if(!response.complete||(Number.isFinite(declared)&&length!==declared)) throw Error('file_size')
   const data=Buffer.concat(chunks)
   if(/^text\/html/i.test(response.headers['content-type']||'')) throw Error('file_page')
-  if(zip) {
+  if(zip || (data.length>=4 && data.readUInt32LE(0)===0x04034b50)) {
     if(!/^application\/(?:zip|x-zip-compressed|octet-stream)(?:;|$)/i.test(response.headers['content-type']||'') || !zipEnvelope(data)) throw Error('file_type')
     return {data,ext:'zip',url}
   }
@@ -96,11 +92,11 @@ export function ensureFolder(folder){
   if(!lstatSync(folder).isDirectory()) throw Error('protected')
 }
 export function persist(folder,files,{data,ext,url}){
-  if(ext==='zip' && (!(gamePage(url)||catalogPage(url))||!zipEnvelope(data))) throw Error('file_type')
+  if(ext==='zip' && (!fileURL(url)||!zipEnvelope(data))) throw Error('file_type')
   if(!/^(zip|pdf|png|jpg|gif|webp|wav|flac|ogg|mp3|m4a|mp4|json|csv|txt)$/.test(ext)) throw Error('file_type')
   const sha=hash(data)
   if(files.some(f=>f.sha===sha)) throw Error('duplicate')
-  if(!data.length||data.length>64*MB||files.reduce((n,f)=>n+(discPage(f.url)?0:f.bytes),0)+data.length>512*MB) throw Error('file_size')
+  if(!data.length||data.length>64*MB||files.reduce((n,f)=>n+(discRecord(f)?0:f.bytes),0)+data.length>512*MB) throw Error('file_size')
   ensureFolder(folder)
   const name=sha.slice(0,20)+'.'+ext
   const path=join(folder,name)
@@ -109,6 +105,7 @@ export function persist(folder,files,{data,ext,url}){
     if(e.code!=='EEXIST'||!lstatSync(path).isFile()||lstatSync(path).size!==data.length||hash(readFileSync(path))!==sha) throw Error('protected')
   }
   const record={name,sha,bytes:data.length,url}
+  if(['csv','txt','json'].includes(ext))record.preview=data.subarray(0,220).toString('utf8')
   files.push(record)
   return record
 }
@@ -117,7 +114,7 @@ export function intact(folder,files=[]){
     if(!files.length) return true
     if(!lstatSync(folder).isDirectory()) return false
     return files.every(f=>{
-      if(!/^[a-f0-9]{20}\.[a-z0-9]{2,5}$/.test(f.name)||f.bytes>(discPage(f.url)?discLimit:64*MB)) return false
+      if(!/^[a-f0-9]{20}\.[a-z0-9]{2,5}$/.test(f.name)||f.bytes>(discRecord(f)?discLimit:64*MB)) return false
       const path=join(folder,f.name)
       const stat=lstatSync(path)
       return stat.isFile()&&stat.size===f.bytes&&diskHash(path,f.bytes)===f.sha
@@ -152,21 +149,22 @@ export async function retryTransfer(transfer,wait=delay,budget=125000) {
     }
   }
 }
-export async function download(folder,s,url,reader,parts=[],model,inspect=false,solo=false) {
+export const hasAttachment=url=>gamePage(url)||catalogPage(url)
+export async function download(folder,s,url,reader,parts=[],model) {
   if(s.offline||!s.plans?.some(x=>x.proof==='files')) throw Error('protected')
   const specified=reader && parts.some(text=>text.split(/[\s<>"'()\[\]]+/).some(t=>t.replace(/[.,;!?]+$/,'')===url))
   if(specified && catalogPage(url)){
     const {target,zip}=await catalogDownload(reader,url,model)
-    const file=await retryTransfer(signal=>fetchFile(target,0,signal,zip))
+    const file=await retryTransfer(signal=>fetchFile(target,0,signal,zip,url))
     if(!zip&&file.ext!=='png')throw Error('file_type')
     return persist(folder,s.files??=[],{...file,url})
   }
   const delayed=gamePage(url) && specified
-  const target=delayed ? await waitForAttachment(reader,url,inspect?model:null) : url
+  const target=delayed ? await waitForAttachment(reader,url,model) : url
   if(delayed && discPage(url)){
     ensureFolder(folder)
     let method
-    const choose=solo && model ? async (start,total)=>{
+    const choose=s.queue && model ? async (start,total)=>{
       method??=(await model.structured(
         'Choose how to resume this interrupted public archive. stream keeps one continuous HTTP response. ranges uses up to three bounded requests with a strong validator and ordered checkpointing. Consider the size and prior failures. Use a single stream if uncertain.',
         [['Bytes received',String(start)],['Total bytes',String(total)],['Last error',s.queue?.failures?.[url]]],
@@ -187,5 +185,5 @@ export async function download(folder,s,url,reader,parts=[],model,inspect=false,
 export function manifest(files=[],withSummary=false){
   if(!files.length)return ''
   const summary=files.length+' saved files, '+new Set(files.map(f=>f.url)).size+' distinct source URLs, '+new Set(files.map(f=>f.sha)).size+' distinct SHA-256 hashes. Entries may be abbreviated in the model context.'
-  return (withSummary?summary+'\n':'')+files.map((f,i)=>[i+1,f.name,f.bytes+' bytes',f.url.slice(0,270)].join(' ')).join('\n')
+  return (withSummary?summary+'\n':'')+files.map((f,i)=>[i+1,f.name,f.bytes+' bytes',f.url.slice(0,270),...(f.source&&f.source!==f.url?['via',f.source]:[])].join(' ')).join('\n')
 }

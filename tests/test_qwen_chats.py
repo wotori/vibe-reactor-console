@@ -102,15 +102,25 @@ class ChatTests(unittest.TestCase):
                               f'TargetMode="External" Id="two" Target="https://example.org/"/>'
                               f'<Relationship Type="{ns}/hyperlink" TargetMode="External" Id="unused" '
                               f'Target="{url.replace("example", "unused")}"/></Relationships>')
-        self.assertEqual(workbook_task(path), "@download-list\n" + url)
+        self.assertEqual(workbook_task(path), "@download-list\n" + url + "\nhttps://example.org/")
         chats = Chats('', '/fixture')
         with patch('devos.qwen_chats.subprocess.run') as dialog, patch('subprocess.Popen') as launch:
             dialog.return_value.stdout = json.dumps({"sheet":str(path), "name":""}).encode()
             _compose(self.base, chats.created)
             panel = chats.panel(chats.update('poll'))
             launch.assert_not_called()
-        self.assertIn("XLSX · 1", [item["name"] for item in panel["chats"]])
+        self.assertIn("XLSX · 2", [item["name"] for item in panel["chats"]])
         self.assertNotIn(url, repr(panel))
+
+    def test_download_drafts_allow_new_public_sites_but_reject_private_links(self):
+        from devos.qwen_chats import _public_link
+        self.assertTrue(_public_link('https://research.example.org/file?id=12'))
+        for link in ('http://example.org/paper', 'https://user@example.org/a',
+                     'https://127.0.0.1/a', 'https://10.0.0.1/', 'https://a.lan/data',
+                     'https://example.org/checkout', 'https://example.org/?token=abc',
+                     'https://example.org/%64elete', 'https://example.org/?mail=person%40example.org',
+                     'https://example.org:8443/a'):
+            self.assertFalse(_public_link(link), link)
 
     def test_xlsx_rejects_invalid_and_unrelated_input(self):
         from zipfile import ZipFile

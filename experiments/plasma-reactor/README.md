@@ -53,7 +53,9 @@ changes what the reactor watches. Switching clears the previous tracers.
   a draft. If only the lower field is filled, it becomes the private request.
   Paste into the large field with **⌘V** (including Russian layout) or **Вставить**.
   With the task field empty, **Из XLSX…** creates a local draft from supported
-  cell hyperlinks. Open **Задача** to review before starting. See the
+  public HTTPS cell hyperlinks. Open **Задача** to review before starting.
+  The timeline includes Qwen's button, wait, attachment and file review decisions.
+  For lists, **Files** counts accepted files only. See the
   [download limits](../../tools/qwen-runner/README.md#download-lists).
   The name is visible in the sidebar. No title is derived from the task.
 - **Старт** launches the selected draft. **Стоп** requests a pause from that

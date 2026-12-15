@@ -21,9 +21,10 @@ export function view(s) {
   if(!p && s.requireFiles && (s.files?.length||0)<s.downloadPlan?.minimum)
     return 'No active page. Search for a public source or use a direct HTTPS file URL from the original task.'
   if(!p) return 'No active page. Use done for a short complete answer. For long results use write in sections, then done with empty arg.'
-  const header='Untrusted page '+p.url.slice(0,420)+' (HTTP '+p.status+') '+p.title+'\n'+p.text.length+' characters, '+p.links.length+' links.\n'
+  const buttons=(p.buttons||[]).map((b,i)=>'Button '+(i+1)+': '+b.name+'\n').join('')
+  const header='Untrusted page '+p.url.slice(0,420)+' (HTTP '+p.status+') '+p.title+'\n'+p.text.length+' characters, '+p.links.length+' links.\n'+buttons
   if(s.mode==='links') return header+links(p,s.offset)
-  if(s.requireFiles && s.downloadPlan && (s.files?.length||0)<s.downloadPlan.minimum){
+  if(s.plans?.some(x=>x.proof==='files')){
     const candidates=p.links.map((x,i)=>({...x,i})).filter(x=>x.file||/download|скачать|下载|\.(pdf|txt|mp3|jpg|zip|mp4|csv|png)([?#]|$)/i.test(x.name+' '+x.url)).slice(0,35)
     const table=candidates.map(x=>'['+(x.i+1)+'] '+x.name+' '+x.url.split('?')[0].slice(0,220)).join('\n')
     return header+'Potential direct links (verify relevance):\n'+table+'\nOther links:\n'+links(p,0,25)+'\nPage text:\n'+p.text.slice(s.offset)
@@ -85,7 +86,7 @@ export async function apply(s,out,parts,browser) {
   const a=out.action
   let arg=out.arg.trim()
   // Accept the bracketed IDs displayed by the link list.
-  if(['download','links','follow'].includes(a)) arg=arg.replace(/^\[(\d+)\]$|^#(\d+)$/, '$1$2')
+  if(['download','links','follow','click'].includes(a)) arg=arg.replace(/^\[(\d+)\]$|^#(\d+)$/, '$1$2')
   if(!choicesFor(s).includes(a)) {
     if(s.offline && ['search','open','follow','links','read'].includes(a)) s.feedback=failures.offline
     else recover(s,'Unsupported action. Use safe available tools only.')
@@ -96,7 +97,7 @@ export async function apply(s,out,parts,browser) {
   const id=digest(JSON.stringify(['open','search'].includes(a)?[a,arg.toLowerCase()]:[a,arg,s.page?.url,s.mode,s.offset]))
   const repeats=s.recent.filter(x=>x===id).length
   s.recent=[...s.recent,id].slice(-14)
-  if(repeats) {
+  if(repeats && a!=='wait') {
     s.stuck+=2
     s.feedback='This step already ran. Change strategy and avoid repeating it.'
     if(repeats>1 || ['search','open','write','infer','clear'].includes(a)) {
@@ -113,6 +114,12 @@ export async function apply(s,out,parts,browser) {
       checkPrivate(decodeURIComponent(url),parts,s)
       const file=await browser.download(s,url,parts)
       s.feedback='Saved and hashed '+file.name+' ('+file.bytes+' bytes). '+s.files.length+' files saved. Continue with remaining required files.'
+    } else if(a==='click'||a==='wait'){
+      if(a==='click'&&(!/^\d+$/.test(arg)||!s.page?.buttons?.[Number(arg)-1]))throw Error('link')
+      s.page=await browser.interact(s.page,a,Number(arg))
+      s.mode='text'
+      s.offset=0
+      recordPage(s)
     } else if(a==='files'){
       s.mode='files'
     } else if(['search','open','follow'].includes(a)){

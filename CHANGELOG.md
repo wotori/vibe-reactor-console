@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.23.0 — 2026-12-15
+
+- QwenRunner accepts public HTTPS pages and file links from more sites in download lists and XLSX drafts. Check the draft before starting. Each row gets its own model decisions for navigation, buttons, waits, alternatives and file review.
+- Qwen can use a previous successful method on the same origin as a hint within the job. A single browser replaces parallel scripted list processing. The runner checkpoints each decision and verifies the bytes before counting an accepted file.
+- Plasma Reactor 0.7.1 shows button, wait, attachment and review actions. Ordinary download tasks can also inspect button destinations. Direct ZIP files stay sealed. Sites requiring arbitrary form submissions, sign-in or privileged access remain unsupported.
+
 ## 0.22.0 — 2026-12-15
 
 - Plasma Reactor 0.7.0 has two views in one window. Click **Имитатор** (1) for animated source code or **Агент** (2) for Qwen. Switching preserves the typing position and selected chat and leaves running or paused jobs alone.

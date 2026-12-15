@@ -502,7 +502,7 @@ test('inbox rejects symlinks, oversized notes and partially written files',t=>{
 })
 
 import {gamePage,saveRequest,attachment,zipEnvelope} from './delayed.mjs'
-import {covered,downloadList,listStep} from './queue.mjs'
+import {covered,downloadList,listStep,resumeList} from './queue.mjs'
 import {buildLink} from './catalog.mjs'
 import {streamDisc,transferSize} from './archives.mjs'
 import {Readable} from 'node:stream'
@@ -536,10 +536,10 @@ test('catalog builds restrict editions, platform and host',()=>{
   assert.ok(!buildLink('https://example.org/',url))
 })
 test('local list mode is explicit, complete, bounded and deduplicated',()=>{
-  const urls=[sampleURL,discURL]
+  const urls=[sampleURL,discURL,'https://example.org/a.zip','https://papers.example.org/view?id=5']
   assert.deepEqual(downloadList('@download-list\r\n'+[...urls,sampleURL].join('\n')),urls)
   assert.equal(downloadList('read\n@download-list\n'+sampleURL),null)
-  for(const input of ['','http://localhost','https://example.org/a.zip',sampleURL+'?key=x',
+  for(const input of ['','http://localhost','https://127.0.0.1/a','https://example.org/wipe',sampleURL+'?key=x',
       Array.from({length:129},(_,i)=>sampleURL.replace('fixture','f'+i)).join('\n')])
     assert.throws(()=>downloadList('@download-list\n'+input))
   const files=urls.map((url,i)=>({url,sha:String(i)}))
@@ -548,42 +548,119 @@ test('local list mode is explicit, complete, bounded and deduplicated',()=>{
   assert.ok(!covered(urls,[files[0],files[0]]))
   assert.ok(!covered(urls,[files[0],{...files[1],sha:'0'}]))
 })
-test('the model selects inspect after a failed transfer and only missing rows are retried',async()=>{
-  const urls=[sampleURL,discURL]
-  const s=initial()
-  prepare(s)
-  const choices=[{action:'download',status:'ready'},{item0:'inspect'}]
-  const m={structured:async()=>choices.shift()}
-  const calls=[]
-  const b={download:async(state,url,parts,index,inspect)=>{
-    assert.deepEqual(parts,[url])
-    calls.push([url,inspect])
-    if(url===discURL&&!inspect)throw Error('file_timeout')
-    ;(state.files??=[]).push({url,sha:url})
+const listURL='https://papers.example.org/annual'
+function listModel(...actions){
+  return {ctx:4096,structured:async(_prompt,_input,fields)=>{
+    const action=actions.shift()
+    assert.ok(fields.action.includes(action),'unexpected choice '+action+' from '+fields.action)
+    return {action,status:'fixture',finding:'checked'}
   }}
-  const saved=[]
-  assert.equal(await listStep(s,urls,m,b),'planning')
-  await listStep(s,urls,m,b,()=>saved.push(s.step))
-  assert.equal(s.files.length,1)
-  const resumed=structuredClone(s)
-  await listStep(resumed,urls,m,b)
-  assert.equal(await listStep(resumed,urls,m,b),null)
-  assert.ok(covered(urls,resumed.files))
-  assert.deepEqual(calls,[[sampleURL,false],[discURL,false],[discURL,true]])
-  assert.equal(saved.length,2)
-  assert.equal(resumed.queue.decisions[0].error,'file_timeout')
-})
-test('offline, declined and access-denied runs cannot silently succeed',async()=>{
+}
+function listState(){
   const s=initial()
   prepare(s)
-  const urls=[sampleURL]
+  return s
+}
+test('the model chooses each action, recovers via an observed alternative and verifies staged bytes on resume',async()=>{
+  const urls=[listURL]
+  let s=listState()
+  const m=listModel('download','open','click:1','wait','download:1','download:2','accept')
+  const link=url=>({url:listURL+url,name:'Report',file:true})
+  const b={
+    open:async url=>({...page,url,links:[],buttons:[{name:'Download',index:0}]}),
+    interact:async(p,a,id)=>a==='click'?{...p,buttons:[]}:{...p,links:[link('/bad'),link('/ok')]},
+    download:async(state,url,parts)=>{
+      assert.deepEqual(parts,[])
+      if(url===listURL+'/bad')throw Error('file_missing')
+      assert.equal(url,listURL+'/ok')
+      return {url,sha:'verified',bytes:900,name:'fixture.pdf'}
+    },
+    checkFiles:({files})=>files[0].sha==='verified'
+  }
+  assert.equal(await listStep(s,urls,m,b),'planning')
+  for(let i=0;i<5;i++)await listStep(s,urls,m,b)
+  assert.equal(s.files,undefined)
+  assert.equal(s.queue.decisions[3].error,'file_missing')
+  s=structuredClone(s)
+  resumeList(s,urls)
+  await listStep(s,urls,m,b)
+  assert.equal(await listStep(s,urls,m,b),null)
+  assert.ok(covered(urls,s.files))
+  assert.equal(s.files[0].source,listURL+'/ok')
+  assert.equal(s.queue.routes['https://papers.example.org'],'open -> click -> wait -> download')
+  assert.deepEqual(s.queue.decisions.map(d=>d.action),['open','click:1','wait','download:1','download:2','accept'])
+})
+test('unseen URLs, invented actions and offline mode cannot start transfers',async()=>{
+  const s=listState(),urls=[listURL]
   await assert.rejects(listStep({...s,offline:true},urls,{},{}))
-  const choose=action=>({structured:async()=>({action,status:'test'})})
-  assert.equal(await listStep(s,urls,choose('decline'),{}),'incomplete')
-  await listStep(s,urls,choose('download'),{})
-  await listStep(s,urls,{}, {download:async()=>{throw Error('file_access')}})
-  assert.equal(await listStep(s,urls,{},{}),'incomplete')
+  assert.equal(await listStep(s,urls,listModel('decline'),{}),'incomplete')
+  await listStep(s,urls,listModel('download'),{})
+  for(const action of ['click:1','download:4','https://malicious.example/','attachment','accept']){
+    await assert.rejects(listStep(s,urls,{structured:async()=>({action})},{}),/invalid/)
+  }
+  assert.equal(s.files,undefined)
+})
+test('denied rows cannot be retried or completed and prior accepted rows are not downloaded again',async()=>{
+  const s=listState(),urls=[listURL,sampleURL]
+  s.files=[{url:listURL,sha:'saved'}]
+  const m=listModel('download','open')
+  await listStep(s,urls,m,{})
+  await listStep(s,urls,m,{open:async url=>{
+    assert.equal(url,sampleURL)
+    throw Error('file_access')
+  }})
+  assert.equal(s.toolError,'file_access')
+  assert.equal(await listStep(s,urls,m,{}),'incomplete')
   assert.equal(covered(urls,s.files),false)
+})
+test('rejected, changed and deferred candidates never count as completed',async()=>{
+  for(const action of ['accept','reject','defer']){
+    const s=listState(),urls=[listURL]
+    const m=listModel('download',...action==='defer'?['defer']:['download',action,'defer'])
+    const b={download:async()=>({name:'demo.pdf',sha:'original',bytes:20}),checkFiles:()=>false}
+    await listStep(s,urls,m,b)
+    for(let i=0;i<4;i++)if(await listStep(s,urls,m,b)==='incomplete')break
+    assert.ok(s.limitation)
+    assert.equal(covered(urls,s.files),false)
+  }
+})
+test('ordinary file tasks can choose safe buttons and resample pages but offline mode cannot',async()=>{
+  const s=reviewing('')
+  s.review=false
+  s.plans[0]={...plan,proof:'files'}
+  s.page={...page,buttons:[{name:'Export CSV',index:1}]}
+  assert.match(view(s),/Button 1: Export CSV/)
+  const calls=[]
+  const b={interact:async(p,a,id)=>{calls.push([a,id]);return p}}
+  for(const [a,arg] of [['click','[1]'],['wait','10'],['click','5']])await apply(s,step(a,arg),['reports'],b)
+  assert.deepEqual(calls,[['click',1],['wait',10]])
+  s.offline=true
+  assert.ok(!choicesFor(s).includes('wait')&&!choicesFor(s).includes('click'))
+})
+test('a successful method is a same-origin hint only and never replays an old URL',async()=>{
+  const s=listState(),urls=[listURL,listURL+'-2',sampleURL]
+  const m=listModel('download','download','accept')
+  const b={download:async()=>({name:'report.pdf',sha:'ok',bytes:10}),checkFiles:()=>true}
+  for(let i=0;i<3;i++)await listStep(s,urls,m,b)
+  const hints=[]
+  const choose={structured:async(_p,input)=>{
+    hints.push(input.find(([label])=>label.startsWith('Last accepted'))[1])
+    return {action:'defer'}
+  }}
+  await listStep(s,urls,choose,b)
+  await listStep(s,urls,choose,b)
+  assert.deepEqual(hints,['download',undefined])
+  assert.equal(s.files.length,1)
+})
+test('generic ZIP storage requires a complete envelope and a public source',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'test-zip-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file={url:'https://other.example.org/public.zip',data:sampleZip(),ext:'zip'}
+  const files=[]
+  persist(dir,files,file)
+  assert.ok(intact(dir,files))
+  assert.throws(()=>persist(dir,[],{...file,data:file.data.subarray(0,90)}),/file_type/)
+  assert.throws(()=>persist(dir,[],{...file,url:'https://localhost/file.zip'}),/file_type/)
 })
 function sampleZip(){
   const data=Buffer.alloc(100)

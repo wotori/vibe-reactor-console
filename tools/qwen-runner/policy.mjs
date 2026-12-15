@@ -12,14 +12,21 @@ export function choicesFor(s) {
   if(s.review) return ['accept','revise']
   if(s.candidate) return ['alternative',...Object.keys(categories)]
   const choices=s.offline?[...local]:[...web,...local]
-  if(!s.offline && s.plans?.some(x=>x.proof==='files')) choices.push('download','files')
+  if(s.queue && s.mustDeliver)return ['done','replace']
+  if(!s.offline && s.plans?.some(x=>x.proof==='files')){
+    choices.push('download','files')
+    if(s.page && s.page.status<400){
+      choices.push('wait')
+      if(s.page.buttons?.length)choices.push('click')
+    }
+  }
   if(!s.recovery) choices.push('rethink')
   else choices.push('infer')
   if(!s.skipSensitive) choices.push('sensitive')
   if(s.recovery && s.strategies>=3) choices.push('incomplete')
   if(!s.workflow) return choices
   if(s.requireFiles && !s.offline && s.downloadPlan && (s.files?.length||0)<s.downloadPlan.minimum){
-    const acquisition=['open','search','download','sensitive','incomplete']
+    const acquisition=['open','search','download','click','wait','sensitive','incomplete']
     if(s.page?.links?.length) acquisition.push('follow')
     if((s.stale||0)<2 && (s.idleSteps||0)<3 && s.page) acquisition.push('links','read')
     return choices.filter(a=>acquisition.includes(a))

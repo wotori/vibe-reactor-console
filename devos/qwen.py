@@ -30,6 +30,8 @@ STATES = {
     "missing": "No signal",
 }
 ACTIONS = {
+    "click": "Qwen: click button", "wait": "Qwen: wait for page", "attachment": "Site attachment",
+    "accept": "Qwen: accept file", "reject": "Qwen: reject file",
     "inspect": "Qwen: inspect page", "retry": "Qwen: retry download", "defer": "Qwen: defer item",
     "plan": "Plan requirements", "replan": "Try another approach", "rethink": "Reassess",
     "infer": "Evaluate assumption", "task": "Read requirements", "open": "Open page",

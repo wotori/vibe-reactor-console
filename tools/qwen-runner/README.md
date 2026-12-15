@@ -48,7 +48,7 @@ which must not leave your computer.
 
 Open **Downloads.command** in the runner directory to inspect the default
 job’s download folder. The Download action records an attempt. The Files
-counter advances only when a distinct, supported file has been saved locally.
+counter advances after local storage and, for lists, model acceptance.
 A temporary connection failure, DNS failure or timeout can trigger up to three
 retries with increasing delays. They belong to the same step. The runner never
 retries an access denial or a failed certificate check automatically.
@@ -62,23 +62,49 @@ links and removes repeats. Formulas, URLs written as plain text and instructions
 in cells are ignored. The import has limits of 16 MiB compressed and 32 MiB of
 worksheet/relationship XML. It uses neither Excel nor a cloud service.
 
-Inspect the generated draft with **Задача**. It has an `@download-list` line
-followed by one exact HTTPS page per line. You can also enter this format
-directly. It supports 1–128 distinct links to ROMsGames media pages, the
-Apotris GBA downloads page, Goodboy Galaxy’s free GBA demo and the Celeste
-PICO-8 cart page. Review every link, including links in notes. Only start
-downloads you are authorized to make. A user can request one supported
-page with a normal download prompt as well.
+Open **Задача** and review the draft before starting. A draft can now include
+links from unfamiliar sites, including unrelated links in notes. Remove any
+rows you do not want. You can also paste the following format into a chat.
 
-Qwen decides whether to run the list. The worker handles page controls,
-timers, network transfers and file verification. Qwen can choose among
-compatible builds and decide how to handle a transient failure. The activity
-feed distinguishes page inspection, retry and deferral. A deferred item
-prevents completion. The private checkpoint records the choices by list index.
-In background mode up to three independent browser windows can be active.
-Showing Chrome switches to one window as in-flight attempts settle. Stop and
-resume restore verified files. Access denials and certificate errors end the
-attempt for that row. Resuming an incomplete list explicitly starts a new pass.
+```text
+@download-list
+https://www.rfc-editor.org/info/rfc1149
+https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf
+```
+
+Supply 1–128 unique public HTTPS addresses, at most 512 characters each.
+Each row requests one distinct file you are authorized to download. Use an
+ordinary prompt for a specific edition, multiple files from one page or a
+different task. Ordinary file tasks also have button and wait actions.
+
+Qwen receives the current page, tool results, available actions and recent
+errors. It selects one action per step, including opening a page, following a
+link, clicking a visible download or navigation button outside a form, waiting
+3 or 10 seconds, trying a different link, downloading or deferring. Direct
+button navigation is held for inspection. Only observed links or the original
+row can be selected. No arbitrary JavaScript, selectors or form data come from
+the model. A successful sequence of action names on the same origin can inform
+later choices within this job. Each new page supplies fresh targets.
+
+One browser processes the list sequentially. Each row gets up to 20 steps,
+including at most six waits, plus review of a final pending file. This uses
+more model calls than the old parallel queue. Resume opens a fresh browser,
+retains intact accepted files and rechecks pending evidence. Access denial,
+TLS failure or a blocked operation ends that row. Deferred rows and duplicate
+bytes cannot count toward success. The private checkpoint keeps the last 256
+decisions. The public activity feed omits URLs, page text and review notes.
+
+Qwen checks the observed route, label, type, size and hash, with a short
+preview for plain text, CSV and JSON. The runner checks the file on disk
+before counting it and rechecks the manifest at completion. A rejected file
+may remain in the private downloads folder and counts toward the size limit.
+Use the verification receipt to identify accepted files. This checks download
+evidence and cannot guarantee semantic correctness or safety of the content.
+
+Ordinary sites use public GET requests. A few existing attachment tools for
+ROMsGames, Apotris GBA, Goodboy Galaxy's free demo and the Celeste PICO-8 cart
+remain limited to exact supported task URLs. Qwen can choose these tools when
+available. They handle site-specific requests and timers internally.
 
 For timed attachments only a matching Save Game request is allowed. For the
 free demo, two narrowly scoped same-site download requests are allowed.
@@ -156,7 +182,7 @@ quotation or file hash does not independently establish factual accuracy.
 
 **Downloads.command** opens the separate downloads directory. If downloads are
 mandatory, use `--require-files`. The runner allows supported public document
-and media formats from direct HTTPS links, up to 64 MiB per file and 512 MiB
+and media formats and unopened ZIP archives from direct HTTPS links, up to 64 MiB per file and 512 MiB
 per run. It does not run files, reuse personal cookies, overwrite existing files,
 or automate solving CAPTCHAs. File signatures and checksums do not establish
 that downloaded data is safe. POST is limited to supported manual verification and the specific

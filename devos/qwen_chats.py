@@ -104,7 +104,7 @@ function run() {
     picker.allowedFileTypes = $(['xlsx'])
     picker.allowsMultipleSelection = false
     picker.canChooseDirectories = false
-    picker.message = 'Создать черновик из поддерживаемых ссылок. Перед запуском проверьте список в разделе «Задача».'
+    picker.message = 'Создать черновик из публичных ссылок HTTPS. Перед запуском проверьте список в разделе «Задача».'
     if (Number(picker.runModal) !== 1) return ''
     return JSON.stringify({sheet:ObjC.unwrap(picker.URL.path), name:ObjC.unwrap(title.stringValue)})
   }
@@ -133,6 +133,35 @@ def create_chat(base, name, prompt):
     return key
 
 
+def _public_link(url):
+    """Prefilter the draft. The worker checks every actual request and its DNS result."""
+    import ipaddress
+    from urllib.parse import urlsplit, unquote
+
+    if (not url.startswith('https://') or len(url) > 512 or
+            re.search(r'[\s\\\x00-\x1f]', url)):
+        return False
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or '').rstrip('.')
+        if (parts.username is not None or parts.password is not None or
+                parts.port not in (None, 443) or '.' not in host or
+                host.split('.')[-1] in ('local', 'localhost', 'internal', 'lan', 'home', 'arpa')):
+            return False
+        if host.split('.')[-1].isdigit():
+            ip = ipaddress.ip_address(host)
+            if ip.version != 4 or not ip.is_global or ip.is_multicast:
+                return False
+        if re.search(r'(?i)/users/|[^\s/@]+@[^\s/@]+\.[a-z]+', unquote(url)):
+            return False
+        return not (re.search(r'(?i)(?:^|&)(access_token|password|secret|session|auth|api_key|key|token|signature|x-amz-signature)=',
+                              unquote(parts.query)) or
+                    re.search(r'(?i)[/?&=](delete|remove|destroy|erase|wipe|formatdisk|revoke|unsubscribe|logout|purchase|pay|checkout|confirm|send|submit|subscribe|order|login|signout|upload)(?:[/?&=#]|$)',
+                              unquote(url)))
+    except ValueError:
+        return False
+
+
 def workbook_task(path):
     """Read only static hyperlinks used by cells. Never evaluate formulas or extract members."""
     from xml.etree import ElementTree as ET
@@ -141,9 +170,6 @@ def workbook_task(path):
     if path.suffix.lower() != ".xlsx" or path.is_symlink() or not path.is_file() or path.stat().st_size > 16 << 20:
         raise ValueError("invalid workbook")
     links = {}
-    allowed = {"https://akouzoukos.com/apotris/downloads",
-               "https://goodboygalaxy.itch.io/goodboy-galaxy-demo",
-               "https://www.lexaloffle.com/bbs/?tid=2145"}
     budget = 32 << 20
 
     def xml(name):
@@ -170,9 +196,10 @@ def workbook_task(path):
                 for link in xml(name).iterfind('.//{*}hyperlink'):
                     rid = link.get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id')
                     url = targets.get(rid, '')
-                    if url in allowed or (len(url) <= 512 and re.fullmatch(
-                            r'https://www[.]romsgames[.]net/[a-z0-9-]+-rom-[a-z0-9-]+/', url)):
+                    if _public_link(url):
                         links[url] = None
+                        if len(links) > 128:
+                            raise ValueError("too many links")
     except (BadZipFile, ET.ParseError, RuntimeError, KeyError) as error:
         raise ValueError("invalid workbook") from error
     if not 1 <= len(links) <= 128:
@@ -190,7 +217,7 @@ def _compose(base, result):
                 try:
                     task = workbook_task(Path(value['sheet']))
                 except (ValueError, OSError):
-                    _notice('Проверьте XLSX. Нужны от 1 до 128 уникальных поддерживаемых ссылок.')
+                    _notice('Проверьте XLSX. Нужны от 1 до 128 уникальных публичных ссылок HTTPS.')
                     return
                 name = value['name'].strip() or 'XLSX · ' + str(task.count('\n'))
             else:

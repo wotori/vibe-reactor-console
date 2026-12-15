@@ -1,4 +1,4 @@
-import {downloadList,listTask,listStep,covered} from './queue.mjs'
+import {downloadList,listTask,listStep,covered,resumeList} from './queue.mjs'
 import {download,intact,ensureFolder} from './files.mjs'
 import {show,watch,syncWindow} from './monitor.mjs'
 import {appendFileSync,readFileSync,writeFileSync,renameSync,mkdirSync,unlinkSync,existsSync,statSync,openSync,closeSync} from 'node:fs'
@@ -30,22 +30,16 @@ const downloads=join(root,'downloads')
 const control=randomBytes(16).toString('hex')
 const pauseRequest=join(root,'pause-'+control)
 const reader=new Reader(report)
-const workers=[reader]
-const transfers=new Map()
+let transfer
 let lastProgress=0
-function transferProgress(index,pos,total){
-  if(total)transfers.set(index,{pos,total})
-  else transfers.delete(index)
-  if(Date.now()-lastProgress>=4000 && !workers.some(w=>w.verificationOrigin)){
+reader.transferProgress=(pos,total)=>{
+  transfer=total?{pos,total}:null
+  if(Date.now()-lastProgress>=4000 && !reader.verificationOrigin){
     lastProgress=Date.now()
     report('running')
   }
 }
-reader.download=(state,url,parts,index=0,inspect=false,solo=false)=>{
-  const worker=workers[index]??=new Reader(report)
-  worker.transferProgress=(pos,total)=>transferProgress(index,pos,total)
-  return download(downloads,state,url,worker,parts,model,inspect,solo)
-}
+reader.download=(state,url,parts)=>download(downloads,state,url,reader,parts,model)
 reader.checkFiles=state=>intact(downloads,state.files)
 const model=new Model()
 let locked=false, s, key, stopWatching
@@ -56,8 +50,8 @@ function report(name) {
     control,inbox:s?.hints?.inbox,hintStep:s?.hints?.step,hintDecision:s?.hints?.decision,
     hintCount:s?.hints?.count,
     target:s?.requireFiles?s.downloadPlan?.minimum:undefined,
-    loadedMiB:transfers.size?Math.floor([...transfers.values()].reduce((n,t)=>n+t.pos,0)/1048576):undefined,
-    totalMiB:transfers.size?Math.ceil([...transfers.values()].reduce((n,t)=>n+t.total,0)/1048576):undefined,
+    loadedMiB:transfer?Math.floor(transfer.pos/1048576):undefined,
+    totalMiB:transfer?Math.ceil(transfer.total/1048576):undefined,
     activity:reader.activity||undefined}))
   console.log(JSON.stringify(publicData))
 }
@@ -197,21 +191,7 @@ async function main() {
   }
   // A resumed offline task stays offline unless the user explicitly starts over.
   if(args.includes('--offline')) s.offline=true
-  if(urls && s.queue) {
-    // Resume explicitly picks up items the model deferred for later.
-    for(const [index,url] of urls.entries()){
-      // An updated runner may recognize an archive the previous build rejected.
-      if(s.queue.failures?.[url]==='file_type' && s.queue.archiveRevision!==2){
-        delete s.queue.attempts[url]
-        delete s.queue.failures[url]
-      }
-      if(s.queue.decisions?.findLast(d=>d.index===index)?.action==='defer'){
-        delete s.queue.attempts[url]
-        if(s.queue.failures)delete s.queue.failures[url]
-      }
-    }
-    s.queue.archiveRevision=2
-  }
+  if(urls)resumeList(s,urls)
   if(urls && s.files?.length) {
     // Restore only intact items from this task's own checkpoint.
     s.files=s.files.filter(f=>urls.includes(f.url)&&intact(downloads,[f]))
@@ -280,8 +260,7 @@ async function main() {
       const hint=nextHint(root,s.hints)
       if(urls && (!hint||!s.queue) && !s.review) {
         prepare(s)
-        phase=await listStep(s,urls,model,reader,checkpoint,()=>!!nextHint(root,s.hints))
-        if(phase==='checkpointed'){errors=0;continue}
+        phase=await listStep(s,urls,model,reader)
       }
       if(!phase) phase=await workflow(s,parts,model,reader,hint)
       // A suggestion may have arrived during the final model request.
@@ -329,6 +308,6 @@ let code=0
 try {code=await main()||0} catch {report('failed');code=1}
 finally {
   stopWatching?.()
-  await Promise.race([Promise.allSettled(workers.map(w=>w.close())),delay(4000)])
+  await Promise.race([reader.close(),delay(4000)])
 }
 process.exit(code)

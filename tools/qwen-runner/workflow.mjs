@@ -258,5 +258,5 @@ export function receipt(s) {
   return [s.verdict.summary,'',...s.confirmations.flatMap((x,i)=>[
     'Проверка '+(i+1),x.criteria,x.finding,'Фрагмент результата — '+x.quote,
     ...(x.source?['Источник — '+x.source,x.sourceQuote]:[]),''
-  ]),manifest(s.files),...(s.files||[]).map(f=>f.name+' SHA-256 '+f.sha),'SHA-256 · '+s.verdict.hash].join('\n')+'\n'
+  ]),manifest(s.files),...(s.files||[]).flatMap(f=>[f.name+' SHA-256 '+f.sha,...(f.finding?[f.finding]:[])]),'SHA-256 · '+s.verdict.hash].join('\n')+'\n'
 }
