@@ -47,7 +47,7 @@ node tools/qwen-runner/run.mjs --validate /absolute/path/to/request.txt
 node tools/qwen-runner/run.mjs --downloads /absolute/path/to/request.txt
 ```
 
-Once the minimum number of files has been saved, the model sees the manifest and can check for missing items. The worker skips direct URLs already recorded in that task and checks the files on disk before marking it complete. The model's relative paths start in the task's private folder. Use **Файлы** in Plasma or `--downloads` on macOS to reveal that folder's downloads. The web chat's `/site` operation reads HTML only.
+Once the minimum number of files has been saved, the model sees the manifest and can check for missing items. The worker skips direct URLs already recorded in that task and checks the files on disk before marking it complete. The model's relative paths start in the task's private folder. Use **Файлы** in Plasma or `--downloads` on macOS to reveal that folder's downloads. The [local web Agent](../../README.md) has its own Rust download tool. Use `/download` there to save one supported file under `~/Downloads/Kepos`.
 
 Ctrl+C in the **runner** pauses it. Restart with the same file to resume from
 the last checkpoint. Chrome starts with a fresh profile after a restart. A new

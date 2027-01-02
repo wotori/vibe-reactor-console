@@ -270,6 +270,7 @@ export function useActions(
   allowMultiple: boolean,
   onTransfer?: Transfer,
   last?: Turn,
+  downloads = false,
 ) {
   return useMemo(() => {
     function prune(target: Target, after?: (parent: Target) => void) {
@@ -567,6 +568,16 @@ export function useActions(
     }
     return {
       onTransfer,
+      showDownloads: downloads
+        ? async () => {
+            const { id, branch } = threads.snapshot().chat
+            try {
+              await threads.api.call('/files', { id, branch, action: 'showDownloads' })
+            } catch (error) {
+              threads.notice(describe(error))
+            }
+          }
+        : undefined,
       program: onTransfer && last ? programPicker(threads, last, onTransfer) : undefined,
       manage,
       deleteChat,
@@ -581,5 +592,5 @@ export function useActions(
       removeThought,
       removeNote,
     }
-  }, [threads, show, notes, model, allowMultiple, onTransfer, last])
+  }, [threads, show, notes, model, allowMultiple, onTransfer, last, downloads])
 }

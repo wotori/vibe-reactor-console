@@ -353,6 +353,47 @@ test('site sources survive reload and local agent rejects private addresses befo
   expect(app.calls).toHaveLength(0)
 })
 
+test('a saved site download opens only the fixed folder and private downloads never start', async ({
+  page,
+  app,
+}) => {
+  const id = randomUUID()
+  app.save({
+    id,
+    title: 'Полученный отчёт',
+    createdAt: Date.now(),
+    branches: [],
+    notes: [],
+    turns: [
+      {
+        id: 't0',
+        branch: 'root',
+        question: 'Скачай PDF с https://example.org/',
+        answer:
+          '**Файл скачан** · 128 байт\n\n`~/Downloads/Kepos/report-aaaabbbbcccc.pdf`\n\n**Просмотренные страницы**\n[1] https://example.org/report.pdf',
+        model: 'ollama:fixture',
+        execution: { mode: 'agent', operation: 'site', outcome: 'completed' },
+      },
+    ],
+  })
+  await enter(page, app.url)
+  await page.getByText('Полученный отчёт', { exact: true }).first().click()
+  await expect(page.getByRole('button', { name: 'Показать загрузки' })).toBeVisible()
+  await page.reload()
+  const opened: unknown[] = []
+  await page.route('**/files', async (route) => {
+    opened.push(route.request().postDataJSON())
+    await route.fulfill({ json: {} })
+  })
+  await page.getByRole('button', { name: 'Показать загрузки' }).click()
+  await expect.poll(() => opened).toEqual([{ action: 'showDownloads', id, branch: 'root' }])
+  await chooseMode(page)
+  await ask(page, '/download https://127.0.0.1/test.txt')
+  await expect(page.locator('.answer .content').last()).toContainText('публичную ссылку')
+  await expect(page.getByRole('button', { name: 'Показать загрузки' })).toHaveCount(1)
+  expect(app.calls).toHaveLength(0)
+})
+
 test('a project overview follows a local read-only grant in the same agent branch', async ({ page, app }) => {
   mkdirSync(app.dir + '/example/src', { recursive: true })
   writeFileSync(app.dir + '/example/Cargo.toml', '[package]')

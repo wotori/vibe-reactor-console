@@ -1,5 +1,7 @@
 //! Public, unauthenticated GETs only. Resolve once per walk, pin the vetted
 //! addresses and recheck every hop before sending. No ambient proxy or cookies.
+mod download;
+pub(super) use download::{DownloadResponse, file_extension, file_url, get_download};
 use reqwest::{Client, Url, header, redirect};
 use std::{
     net::{IpAddr, SocketAddr},
@@ -107,10 +109,20 @@ pub(super) async fn connect(url: &Url) -> Result<Client, &'static str> {
         .map_err(|_| OFFLINE)
 }
 
-pub(super) async fn get(client: &Client, url: &Url) -> Result<Response, &'static str> {
-    let mut response = client
+enum Transfer {
+    Redirect(Url),
+    Body(reqwest::Response),
+}
+
+async fn transfer(
+    client: &Client,
+    url: &Url,
+    accept: &'static str,
+) -> Result<Transfer, &'static str> {
+    let response = client
         .get(url.clone())
-        .header(header::ACCEPT, "text/html")
+        .header(header::ACCEPT, accept)
+        .header(header::ACCEPT_ENCODING, "identity")
         .send()
         .await
         .map_err(|_| OFFLINE)?;
@@ -120,7 +132,7 @@ pub(super) async fn get(client: &Client, url: &Url) -> Result<Response, &'static
             .get(header::LOCATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| follow(url, v))
-            .map(Response::Redirect)
+            .map(Transfer::Redirect)
             .ok_or(
                 "Сайт перенаправляет на другой или недоступный адрес. Укажите конечную ссылку.",
             );
@@ -128,31 +140,48 @@ pub(super) async fn get(client: &Client, url: &Url) -> Result<Response, &'static
     if !response.status().is_success() {
         return Err(OFFLINE);
     }
-    let mime = response
+    Ok(Transfer::Body(response))
+}
+
+fn mime(response: &reqwest::Response) -> &str {
+    response
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|s| s.to_str().ok())
-        .unwrap_or("");
-    if !mime
+        .unwrap_or("")
         .split(';')
         .next()
         .unwrap_or("")
         .trim()
-        .eq_ignore_ascii_case("text/html")
-        || response
-            .content_length()
-            .is_some_and(|n| n > MAX_BYTES as u64)
-    {
-        return Err(FORMAT);
+}
+
+async fn bounded(
+    mut response: reqwest::Response,
+    limit: usize,
+    error: &'static str,
+) -> Result<Vec<u8>, &'static str> {
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(error);
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| OFFLINE)? {
-        if bytes.len() + chunk.len() > MAX_BYTES {
-            return Err(FORMAT);
+        if chunk.len() > limit - bytes.len() {
+            return Err(error);
         }
         bytes.extend_from_slice(&chunk);
     }
-    String::from_utf8(bytes)
+    Ok(bytes)
+}
+
+pub(super) async fn get(client: &Client, url: &Url) -> Result<Response, &'static str> {
+    let response = match transfer(client, url, "text/html").await? {
+        Transfer::Redirect(url) => return Ok(Response::Redirect(url)),
+        Transfer::Body(response) => response,
+    };
+    if !mime(&response).eq_ignore_ascii_case("text/html") {
+        return Err(FORMAT);
+    }
+    String::from_utf8(bounded(response, MAX_BYTES, FORMAT).await?)
         .map(Response::Html)
         .map_err(|_| FORMAT)
 }

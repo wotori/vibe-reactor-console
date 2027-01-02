@@ -40,6 +40,13 @@ impl Host {
     }
 
     fn digest_on_disk(&self, scope: &Scope, name: &str) -> Result<Option<String>, Error> {
+        #[cfg(feature = "web-host")]
+        if let Some(leaf) = super::download::download_leaf(name) {
+            if self.relay.is_some() {
+                return Err(Error::Invalid);
+            }
+            return super::download::on_disk(&super::download::home()?, leaf);
+        }
         let place = self.location(scope, name, false)?;
         let Some(folder) = place.folder else {
             return Ok(None);

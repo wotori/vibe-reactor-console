@@ -163,6 +163,7 @@ export type CoreCapabilities = {
   outputCheck?: boolean
   sdkTest?: boolean
   siteRead?: boolean
+  siteDownload?: boolean
   readers?: string[]
   editReview?: 'serial' | 'parallel'
   editProfiles?: boolean
@@ -239,6 +240,7 @@ function supportsAgentCore(core?: CoreCapabilities) {
     (core.outputCheck === undefined || typeof core.outputCheck === 'boolean') &&
     (core.sdkTest === undefined || core.sdkTest === true) &&
     (core.siteRead === undefined || core.siteRead === true) &&
+    (core.siteDownload === undefined || (core.siteRead === true && core.siteDownload === true)) &&
     (core.conditionalRepair === undefined || typeof core.conditionalRepair === 'boolean')
   )
 }
@@ -396,6 +398,7 @@ export type Routes = {
     Target &
       (
         | { action: 'list' | 'show'; name?: string }
+        | { action: 'showDownloads' }
         | { action: 'chooseProgram'; turn: string }
         | { action: 'read'; name: string }
         | { action: 'open'; name: string; version: null }

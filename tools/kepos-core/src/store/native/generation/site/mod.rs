@@ -1,5 +1,6 @@
-//! Foreground reading of one explicit public URL. Only Rust follows links;
-//! the model sees bounded excerpts, never a browsing or execution capability.
+//! Foreground operations on one explicit public URL. Only Rust follows links.
+//! Reading never writes files. Download selection is a separate, bounded vote.
+mod download;
 mod fetch;
 mod html;
 #[cfg(test)]
@@ -20,7 +21,7 @@ const EMPTY: &str = "Не нашёл читаемого текста. Возмо
 const SYSTEM: &str = include_str!("../../../../../prompts/site-v1.txt");
 static ACTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r"(?i)^(?:(?:а|ты|можешь|можно|давай|пожалуйста|please|can you|could you)[, ]+)*(?:найди|поищи|посмотри|посмотреть|почитай|прочитай|прочитать|открой|открыть|изучи|изучить|проверь|проверить|зайди|зайти|перейди|перейти|find|search|read|visit|browse|look up|check)\b"
+    r"(?i)^(?:(?:а|ты|можешь|можно|давай|пожалуйста|please|can you|could you)[, ]+)*(?:найди|найти|поищи|поискать|посмотри|посмотреть|почитай|прочитай|прочитать|открой|открыть|изучи|изучить|проверь|проверить|зайди|зайти|перейди|перейти|find|search|read|visit|browse|look up|check)\b"
 ).unwrap()
 });
 static DENY: LazyLock<Regex> =
@@ -29,11 +30,13 @@ static DENY: LazyLock<Regex> =
 pub(super) struct Request {
     url: Url,
     task: String,
+    download: bool,
 }
 
 pub(super) fn request(question: &str) -> Option<Result<Request, &'static str>> {
     let q = question.trim();
-    let command = q.split_whitespace().next() == Some("/site");
+    let cmd = q.split_whitespace().next().unwrap_or("");
+    let command = matches!(cmd, "/site" | "/download");
     let mut links = q
         .split_whitespace()
         .filter(|w| w.starts_with("https://") || w.starts_with("http://"));
@@ -41,9 +44,17 @@ pub(super) fn request(question: &str) -> Option<Result<Request, &'static str>> {
         return command.then_some(Err(INVALID));
     };
     let instruction = q.strip_prefix(raw).unwrap_or(q).trim_start();
-    if !command
-        && (q.contains(['<', '>', '\x60']) || DENY.is_match(q) || !ACTION.is_match(instruction))
-    {
+    // Never let a URL path, page content or a previous turn authorize a write.
+    let task = if command { &q[cmd.len()..] } else { q }.replacen(raw, "", 1);
+    let task = task.trim();
+    let download = cmd == "/download" || download::requested(task);
+    let unsafe_instruction = q.contains(['<', '>', '\x60']) || DENY.is_match(task);
+    if download && unsafe_instruction {
+        return Some(Err(
+            "Неоднозначная команда. Для загрузки отправьте /download, адрес HTTPS и описание файла.",
+        ));
+    }
+    if !command && !download && (unsafe_instruction || !ACTION.is_match(instruction)) {
         return None;
     }
     if links.next().is_some() {
@@ -57,11 +68,13 @@ pub(super) fn request(question: &str) -> Option<Result<Request, &'static str>> {
     if !fetch::allowed(&url) {
         return Some(Err(INVALID));
     }
-    let task = q.strip_prefix("/site").unwrap_or(q).replacen(raw, "", 1);
-    let task = task.trim();
+    if download && url.scheme() != "https" {
+        return Some(Err("Для скачивания нужна публичная ссылка HTTPS."));
+    }
     Some(Ok(Request {
         url,
-        task: if task.is_empty() {
+        download,
+        task: if task.is_empty() && !download {
             "Кратко опиши содержание сайта.".into()
         } else {
             task.into()
@@ -174,7 +187,16 @@ fn walk(
     Ok(read)
 }
 
-fn browse(req: &Request, emit: &mut Emit<'_>) -> Result<Read, Problem> {
+fn with_client<T>(
+    req: &Request,
+    emit: &mut Emit<'_>,
+    work: impl FnOnce(
+        &tokio::runtime::Runtime,
+        &reqwest::Client,
+        Instant,
+        &mut Emit<'_>,
+    ) -> Result<T, Problem>,
+) -> Result<T, Problem> {
     if !emit(json!({"stage":"Открываю сайт…"})) {
         return Err(Problem::Stopped);
     }
@@ -190,26 +212,38 @@ fn browse(req: &Request, emit: &mut Emit<'_>) -> Result<Read, Problem> {
             .await
             .unwrap_or(Err(DEADLINE))
     });
-    let result = client.map_err(Problem::Notice).and_then(|client| {
-        walk(req, emit, deadline, |url| {
-            runtime.block_on(async {
-                timeout_at(deadline, fetch::get(&client, url))
-                    .await
-                    .unwrap_or(Err(DEADLINE))
-            })
-        })
-    });
+    let result = client
+        .map_err(Problem::Notice)
+        .and_then(|client| work(&runtime, &client, deadline, emit));
     runtime.shutdown_background();
     result
 }
 
+fn browse(req: &Request, emit: &mut Emit<'_>) -> Result<Read, Problem> {
+    with_client(req, emit, |runtime, client, deadline, emit| {
+        walk(req, emit, deadline, |url| {
+            runtime.block_on(async {
+                timeout_at(deadline, fetch::get(client, url))
+                    .await
+                    .unwrap_or(Err(DEADLINE))
+            })
+        })
+    })
+}
+
 pub(super) fn execute(
     request: Result<Request, &'static str>,
+    branch: &str,
     mut input: Input,
     output: &mut Output,
     emit: &mut Emit<'_>,
     run: Runner,
 ) -> Result<(), Failure> {
+    if let Ok(req) = &request
+        && req.download
+    {
+        return download::execute(req, branch, &input, output, emit, run);
+    }
     let (req, read) = match request
         .map_err(Problem::Notice)
         .and_then(|req| browse(&req, emit).map(|p| (req, p)))

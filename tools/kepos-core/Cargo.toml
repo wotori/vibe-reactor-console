@@ -1,7 +1,7 @@
 [package]
 name = "kepos-core"
 default-run = "kepos-core"
-version = "0.63.0"
+version = "0.64.0"
 rust-version = "1.88"
 edition = "2024"
 publish = false

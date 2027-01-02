@@ -26,6 +26,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub(super) enum Artifact {
+    #[cfg(feature = "web-host")]
+    Download(Scope, workspace::Download),
     Test(Scope, crate::project::sdk::Stamp, Snapshot, String),
     Batch(Scope, Vec<set::Member>),
     Single {
@@ -37,6 +39,8 @@ pub(super) enum Artifact {
 impl Artifact {
     pub fn prepare(&self, host: &Host, request: &str) -> Result<(), Error> {
         let (scope, changes) = match self {
+            #[cfg(feature = "web-host")]
+            Self::Download(scope, download) => (scope, vec![download.change()]),
             Self::Test(scope, stamp, prior, source) => {
                 if !stamp.matches(&std::env::home_dir().ok_or(Error::Unavailable)?) {
                     return Err(Error::Stale);
@@ -70,6 +74,11 @@ impl Artifact {
                 })
         };
         match self {
+            #[cfg(feature = "web-host")]
+            Self::Download(_, download) => {
+                download.publish()?;
+                Ok(None)
+            }
             Self::Test(scope, stamp, prior, source) => {
                 if !stamp.matches(&std::env::home_dir().ok_or(Error::Unavailable)?) {
                     return Err(Error::Stale);

@@ -427,6 +427,7 @@ impl Host {
                     if cfg!(feature = "web-host") && self.relay.is_none() {
                         catalog["studio"] = json!(true);
                         catalog["core"]["siteRead"] = json!(true);
+                        catalog["core"]["siteDownload"] = json!(true);
                     }
                     if cfg!(target_os = "macos") && self.relay.is_none() {
                         catalog["core"]["sdkTest"] = json!(true);

@@ -158,6 +158,24 @@ impl Folder {
         {
             return Err(Error::Invalid.into());
         }
+        let identity = self.atomic_write(
+            leaf,
+            source.as_bytes(),
+            prior.version.as_ref().map(|_| prior),
+        )?;
+        let saved = self.read(&prior.name, leaf)?;
+        if saved.identity != Some(identity) || saved.source.as_deref() != Some(source) {
+            return Err(Error::Stale.into());
+        }
+        Ok(saved)
+    }
+
+    fn atomic_write(
+        &self,
+        leaf: &str,
+        bytes: &[u8],
+        replace: Option<&Snapshot>,
+    ) -> Result<(u64, u64), Error> {
         let tmp = format!(".write-{}", uuid()?);
         let mut file = File::from(
             fs::openat(
@@ -169,10 +187,10 @@ impl Folder {
             .map_err(fs_error)?,
         );
         let publish = (|| -> Result<(), Error> {
-            file.write_all(source.as_bytes())
+            file.write_all(bytes)
                 .and_then(|_| file.sync_all())
                 .map_err(|_| Error::Unavailable)?;
-            if prior.version.is_some() {
+            if let Some(prior) = replace {
                 let current = self.read(&prior.name, leaf)?;
                 if prior.identity != current.identity || prior.version != current.version {
                     return Err(Error::Stale);
@@ -187,12 +205,69 @@ impl Folder {
         let _ = fs::unlinkat(&self.fd, tmp.as_str(), AtFlags::empty());
         publish?;
         let written = fs::fstat(&file).map_err(fs_error)?;
-        let saved = self.read(&prior.name, leaf)?;
-        if saved.identity != Some((written.st_dev as u64, written.st_ino as u64))
-            || saved.source.as_deref() != Some(source)
-        {
-            return Err(Error::Stale.into());
+        Ok((written.st_dev as u64, written.st_ino as u64))
+    }
+}
+
+#[cfg(feature = "web-host")]
+impl Folder {
+    pub(super) fn owned_directory(&self) -> Result<(u64, u64), Error> {
+        let st = fs::fstat(&self.fd).map_err(fs_error)?;
+        if st.st_uid != rustix::process::getuid().as_raw() || st.st_mode & 0o022 != 0 {
+            return Err(Error::Invalid);
         }
-        Ok(saved)
+        Ok((st.st_dev as u64, st.st_ino as u64))
+    }
+
+    pub(super) fn create_download(&self, leaf: &str, bytes: &[u8]) -> Result<(), Error> {
+        if !super::download::valid_leaf(leaf)
+            || !(1..=super::download::LIMIT).contains(&bytes.len())
+        {
+            return Err(Error::Invalid);
+        }
+        self.atomic_write(leaf, bytes, None)?;
+        Ok(())
+    }
+
+    pub(super) fn download_digest(&self, leaf: &str) -> Result<Option<String>, Error> {
+        use super::download::{LIMIT, valid_leaf};
+        if !valid_leaf(leaf) {
+            return Err(Error::Invalid);
+        }
+        let stat = || fs::statat(&self.fd, leaf, AtFlags::SYMLINK_NOFOLLOW);
+        let before = match stat() {
+            Ok(st) => st,
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(e) => return Err(fs_error(e)),
+        };
+        let stamp = |st: &fs::Stat| {
+            if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile
+                || st.st_nlink != 1
+                || st.st_uid != rustix::process::getuid().as_raw()
+                || st.st_mode & 0o111 != 0
+                || !(1..=LIMIT as i64).contains(&st.st_size)
+            {
+                return Err(Error::Invalid);
+            }
+            Ok((
+                st.st_dev,
+                st.st_ino,
+                st.st_ctime,
+                st.st_ctime_nsec,
+                st.st_size,
+            ))
+        };
+        let expected = stamp(&before)?;
+        let file = File::from(fs::openat(&self.fd, leaf, FLAGS, Mode::empty()).map_err(fs_error)?);
+        if stamp(&fs::fstat(&file).map_err(fs_error)?)? != expected {
+            return Err(Error::Stale);
+        }
+        let mut digest = Sha256::new();
+        let size = std::io::copy(&mut file.take(LIMIT as u64 + 1), &mut digest)
+            .map_err(|_| Error::Unavailable)?;
+        if size != before.st_size as u64 || stamp(&stat().map_err(fs_error)?)? != expected {
+            return Err(Error::Stale);
+        }
+        Ok(Some(format!("{:x}", digest.finalize())))
     }
 }

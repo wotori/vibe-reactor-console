@@ -41,6 +41,7 @@ test('agent settings show only supported Core features from the current local ca
       ...core,
       sdkTest: true,
       siteRead: true,
+      siteDownload: true,
       editReview: 'parallel',
       editProfiles: true,
       draftProfiles: true,
@@ -67,6 +68,7 @@ test('agent settings show only supported Core features from the current local ca
     await expect(panel).toContainText('Ожидаемый вывод: 42')
     await expect(panel).toContainText('/save-test')
     await expect(panel).toContainText('/site https://')
+    await expect(panel).toContainText('/download')
     expect(requests).toBe(2)
     await page.reload()
     await openAgent(page)
@@ -103,6 +105,7 @@ test('agent settings show only supported Core features from the current local ca
     await expect(panel).not.toContainText('Ожидаемый вывод: 42')
     await expect(panel).not.toContainText('/save-test')
     await expect(panel).not.toContainText('/site https://')
+    await expect(panel).not.toContainText('/download')
     await expect(panel).not.toContainText('выход по Q')
 
     for (const invalid of [
@@ -112,6 +115,8 @@ test('agent settings show only supported Core features from the current local ca
       { gameProbe: 'yes' },
       { sdkTest: 'yes' },
       { siteRead: 'yes' },
+      { siteDownload: true },
+      { siteRead: true, siteDownload: 'yes' },
       { readers: ['read_../file'] },
       { editReview: true },
       { editProfiles: 'unknown' },

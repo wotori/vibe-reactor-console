@@ -304,6 +304,7 @@ function Kepos({ credential }: { credential: string }) {
       last?.branch === chat.branch
       ? last
       : undefined,
+    localOwner && hub.capabilities?.core?.siteDownload,
   )
   function sendMessage() {
     void threads.send({ model, allowMultiple, ...personalOptions })

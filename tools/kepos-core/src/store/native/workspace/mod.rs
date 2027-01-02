@@ -2,6 +2,10 @@
 //! file. Outside it, only a new file under Home may be created. Permissions
 //! are bound to a single live owner, chat, branch, name and disk identity.
 mod disk;
+#[cfg(feature = "web-host")]
+pub(super) mod download;
+#[cfg(feature = "web-host")]
+pub(super) use download::Download;
 mod managed;
 mod picker;
 pub(super) use picker::available as picker_available;
@@ -83,6 +87,9 @@ enum Action {
         turn: String,
     },
     List,
+    #[cfg(feature = "web-host")]
+    #[serde(rename = "showDownloads")]
+    ShowDownloads {},
     Show {
         name: Option<String>,
     },
@@ -158,6 +165,22 @@ pub(super) struct Location {
     pub path: PathBuf,
     pub leaf: String,
     pub external: bool,
+}
+
+fn show_folder(path: &Path) -> Result<Value, Failure> {
+    let command = if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else {
+        "/usr/bin/xdg-open"
+    };
+    let status = std::process::Command::new(command)
+        .arg(path.join("."))
+        .output()
+        .map_err(|_| Error::Unavailable)?;
+    if !status.status.success() {
+        return Err(Error::Unavailable.into());
+    }
+    Ok(json!({}))
 }
 
 impl Host {
@@ -362,19 +385,17 @@ impl Host {
                 if place.folder.is_none() {
                     return Err(Error::Missing.into());
                 }
-                let command = if cfg!(target_os = "macos") {
-                    "/usr/bin/open"
-                } else {
-                    "/usr/bin/xdg-open"
-                };
-                let status = std::process::Command::new(command)
-                    .arg(place.path)
-                    .output()
-                    .map_err(|_| Error::Unavailable)?;
-                if !status.status.success() {
-                    return Err(Error::Unavailable.into());
+                return show_folder(&place.path);
+            }
+            #[cfg(feature = "web-host")]
+            Action::ShowDownloads {} => {
+                if self.terminal || self.relay.is_some() || self.projects.is_none() {
+                    return Err(Failure::Forbidden);
                 }
-                return Ok(json!({}));
+                if !connected() {
+                    return Err(Failure::Disconnected);
+                }
+                return show_folder(&download::directory(&download::home()?, false)?.path);
             }
             _ => return Err(Error::Invalid.into()),
         };

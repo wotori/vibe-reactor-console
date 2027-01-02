@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "kepos-core"
-version = "0.63.0"
+version = "0.64.0"
 dependencies = [
  "base64 0.22.1",
  "http-body-util",

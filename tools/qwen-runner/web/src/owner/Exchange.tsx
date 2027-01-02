@@ -96,6 +96,18 @@ function ExecutionActions({ turn, actions }: Pick<Props, 'turn' | 'actions'>) {
         {tr('Перенести в Агент')}
       </button>
     )
+  // Only open the fixed downloads directory. Never pass an answer-derived path to the host.
+  if (
+    execution.operation === 'site' &&
+    execution.outcome === 'completed' &&
+    turn.answer.startsWith('**Файл скачан**') &&
+    actions.showDownloads
+  )
+    return (
+      <button type="button" className="minor" onClick={actions.showDownloads}>
+        {tr('Показать загрузки')}
+      </button>
+    )
   if (execution.outcome === 'needs_input')
     return (
       <div className="execution-actions">

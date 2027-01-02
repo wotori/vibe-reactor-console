@@ -222,7 +222,7 @@ impl Host {
                 && let Some(request) = super::site::request(&question)
             {
                 started = true;
-                return super::site::execute(request, input, output, write, run);
+                return super::site::execute(request, &key.1, input, output, write, run);
             }
             let home = std::env::home_dir().ok_or(Error::Unavailable)?;
             // Only a local interactive instruction may propose a project test.

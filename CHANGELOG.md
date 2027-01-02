@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.194.0 — 2027-01-02
+
+- The local web Agent can find and save one public document or image from an HTTPS page. Ask for the file by name and format, or send `/download` with a direct URL. The reply includes its path, size, source and SHA-256. **Показать загрузки** opens the downloads folder.
+- Kepos Core 0.64.0 limits the model to numbered same-host links. Rust checks the response type and size, saves at most 10 MiB under `~/Downloads/Kepos` and verifies the saved bytes before confirming the turn. No file is launched. The feature is limited to interactive requests on the local owner host.
+
 ## 0.193.1 — 2027-01-02
 
 - Fixed repeated downloads in standalone agent tasks. Once the planned minimum is reached, the worker shows the saved files for review. It skips transfers for a direct URL already in the manifest and still checks the files on disk before completion.

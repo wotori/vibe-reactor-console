@@ -1,6 +1,11 @@
 import { tr } from '../i18n'
 import { useEffect, useState } from 'react'
-import { agentSettings, checkDurations, defaultAgent, maxRepairs } from '../../../client/strategy-settings.mjs'
+import {
+  agentSettings,
+  checkDurations,
+  defaultAgent,
+  maxRepairs,
+} from '../../../client/strategy-settings.mjs'
 import { availableEdits, type AgentSettings, type CoreCapabilities } from '../api/owner'
 import './agent-settings.css'
 
@@ -224,6 +229,13 @@ export function AgentPanel({
             <p>
               {tr(
                 '«/site https://example.org/ Найди часы работы» — до пяти публичных HTML-страниц одного сайта. Без входа и JavaScript. Адрес и ответ сохранятся в истории.',
+              )}
+            </p>
+          )}
+          {core?.siteDownload && (
+            <p>
+              {tr(
+                'Чтобы скачать один файл, напишите «Скачай PDF с https://example.org/» или отправьте /download и прямую ссылку. Файлы до 10 МиБ сохраняются в ~/Downloads/Kepos на компьютере. Поддерживаются TXT, PDF, CSV, JSON, PNG, JPEG и WebP.',
               )}
             </p>
           )}
