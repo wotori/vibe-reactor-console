@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.193.1 — 2027-01-02
+
+- Fixed repeated downloads in standalone agent tasks. Once the planned minimum is reached, the worker shows the saved files for review. It skips transfers for a direct URL already in the manifest and still checks the files on disk before completion.
+- Verified a local Gemma 4 26B task from the RFC 4180 landing page to the original plain text file, with and without the required-files flag. The local Kepos web chat still reads HTML only.
+
 ## 0.193.0 — 2027-01-01
 
 - See which model supplied each new decision in a companion’s history, lessons, proposed quotes and latest encounter with a peer. Manual tuning, simulation and local rules have separate labels. The engine still computes trait and trust changes.

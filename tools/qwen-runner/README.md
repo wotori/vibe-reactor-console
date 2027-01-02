@@ -15,8 +15,8 @@ same local feed. [Plasma controls and status indicators](../../experiments/plasm
 
 ## Run a job
 
-Use Node.js 22+ and a compatible Qwen model served by llama.cpp at
-`http://127.0.0.1:8080`. It must support `/health`, `/props`, `/tokenize`,
+Use Node.js 22+ with an installed local Ollama model selected via `--ollama` or a compatible Qwen model served by llama.cpp at
+`http://127.0.0.1:8080`. The llama.cpp server must support `/health`, `/props`, `/tokenize`,
 `/v1/models` and JSON-schema chat completions. Browser actions need Google Chrome
 and an existing installation of playwright-core with WebSocket routing.
 The worker tries Node resolution, then the optional local Codex runtime cache.
@@ -38,6 +38,16 @@ node tools/qwen-runner/run.mjs --status /absolute/path/to/request.txt
 node tools/qwen-runner/run.mjs --validate /absolute/path/to/request.txt
 make kepos-test
 ```
+
+To look for a specific file, give the worker a public landing page and describe the desired document and format. For example, put “Find and download the complete RFC 4180 plain text document under Formats on https://www.rfc-editor.org/info/rfc4180/” in the task file. For an installed Ollama model, use this sequence.
+
+```sh
+node tools/qwen-runner/run.mjs --ollama=gemma4:26b --require-files /absolute/path/to/request.txt
+node tools/qwen-runner/run.mjs --validate /absolute/path/to/request.txt
+node tools/qwen-runner/run.mjs --downloads /absolute/path/to/request.txt
+```
+
+Once the minimum number of files has been saved, the model sees the manifest and can check for missing items. The worker skips direct URLs already recorded in that task and checks the files on disk before marking it complete. The model's relative paths start in the task's private folder. Use **Файлы** in Plasma or `--downloads` on macOS to reveal that folder's downloads. The web chat's `/site` operation reads HTML only.
 
 Ctrl+C in the **runner** pauses it. Restart with the same file to resume from
 the last checkpoint. Chrome starts with a fresh profile after a restart. A new

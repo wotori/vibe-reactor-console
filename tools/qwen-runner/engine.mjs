@@ -88,6 +88,20 @@ function checkPrivate(value,parts,s,explicitURL) {
     if(t.length>60 && plain.includes(t)) throw Error('protected')
   }
 }
+// Switch from browsing to the actual receipt once the minimum is met.
+// The count alone never approves a file or completes the task.
+function saved(s,file) {
+  const count=s.files?.length||0
+  const remaining=Math.max(0,(s.downloadPlan?.minimum??1)-count)
+  s.feedback='Saved and hashed downloads/'+file.name+' ('+file.bytes+' bytes). '
+  if(remaining>0){
+    s.feedback+='Find the next distinct requested file. At least '+remaining+' still needed.'
+    return
+  }
+  s.mode='files'
+  s.focus='Check the saved files against the original request. If satisfied, use done now with the real filenames relative to the task folder. Never invent an absolute path. Otherwise find the missing items.'
+  s.feedback+='Check the manifest. Do not fetch this file again.'
+}
 async function observeForms(s,parts,browser){
   const p=s.page
   if(s.requireFiles && !s.queue && browser.page && p.status===200 && requestedPage(parts,p.url) &&
@@ -129,15 +143,16 @@ export async function apply(s,out,parts,browser) {
       s.attemptedForms.push(p.url)
       try{
         const f=await browser.downloadForm(s,p.url,button,parts)
-        s.feedback='Saved and hashed '+f.name+' ('+f.bytes+' bytes). Verify against the request.'
+        saved(s,f)
       }finally{p.forms=[]}
     } else if(a==='download'){
       const current=s.page?.links||[]
       const url=current[Number(arg)-1]?.url || current.find(l=>l.url===arg)?.url || (arg.startsWith('https://')&&parts.some(t=>t.includes(arg))?arg:null)
       if(!url)throw Error('link')
       checkPrivate(decodeURIComponent(url),parts,s,url)
-      const file=await browser.download(s,url,parts)
-      s.feedback='Saved and hashed '+file.name+' ('+file.bytes+' bytes). '+s.files.length+' files saved. Continue with remaining required files.'
+      // A numeric link and its absolute URL can identify the same file.
+      if(s.files?.some(f=>f.url===url)) throw Error('duplicate')
+      saved(s,await browser.download(s,url,parts))
     } else if(a==='click'||a==='wait'){
       if(a==='click'&&(!/^\d+$/.test(arg)||!s.page?.buttons?.[Number(arg)-1]))throw Error('link')
       s.page=await browser.interact(s.page,a,Number(arg))

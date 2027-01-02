@@ -390,6 +390,54 @@ test('explicit download uses a displayed direct link with the correct numeric ID
   assert.equal(observed,'https://example.com/report.pdf')
   assert.equal(s.files.length,1)
 })
+test('a saved link is shown for review and cannot trigger another transfer under a different ID',async()=>{
+  const s=reviewing('')
+  s.review=false
+  s.requireFiles=true
+  s.downloadPlan={minimum:1}
+  s.plans=[{...plan,proof:'files'}]
+  s.page={...page,links:[{url:'https://example.org/doc.txt',name:'Document'}]}
+  const fetched=[]
+  const b={async download(state,url){
+    fetched.push(url)
+    const file={name:'abc.txt',bytes:12,url,sha:'abc'}
+    state.files=[file]
+    return file
+  }}
+  await workflow(s,['save document'],model('download','1'),b)
+  assert.match(view(s),/Verified local files:[\s\S]*abc.txt 12 bytes/)
+  assert.match(s.feedback,/downloads\/abc.txt/)
+  assert.equal(confirmed(s,1),false)
+  const resumed=JSON.parse(JSON.stringify(s))
+  await workflow(resumed,['save document'],model('download',s.page.links[0].url),b)
+  assert.deepEqual(fetched,[s.page.links[0].url])
+  assert.equal(resumed.toolError,'duplicate')
+  assert.equal(resumed.files.length,1)
+  await workflow(resumed,['save document'],model('done','downloads/abc.txt'),b)
+  assert.equal(await workflow(resumed,['save document'],scripted(),{checkFiles:()=>false}),'incomplete')
+})
+
+test('the first of two requested files keeps the page available until both are saved',async()=>{
+  const s=reviewing('')
+  s.review=false
+  s.requireFiles=true
+  s.downloadPlan={minimum:2}
+  s.plans=[{...plan,proof:'files'}]
+  s.page={...page,links:['one','two'].map(name=>({name,url:'https://example.org/'+name+'.txt'}))}
+  const b={async download(state,url){
+    const file={name:url.split('/').pop(),bytes:5,url,sha:url}
+    state.files??=[]
+    state.files.push(file)
+    return file
+  }}
+  await apply(s,step('download','1'),['save both'],b)
+  assert.match(view(s),/two.txt/)
+  assert.equal(choicesFor(s).includes('done'),false)
+  await apply(s,step('download','2'),['save both'],b)
+  assert.match(view(s),/Verified local files:[\s\S]*one.txt[\s\S]*two.txt/)
+  assert.ok(choicesFor(s).includes('done'))
+  assert.equal(confirmed(s,1),false)
+})
 import {failureCode} from './files.mjs'
 test('technical failure summaries do not include URLs, tokens or system paths',()=>{
   for(const [code,expected] of [['ECONNRESET','file_connection'],['ERR_TLS_CERT_ALTNAME_INVALID','file_tls'],['EPERM','file_storage'],['ENOTFOUND','file_dns'],['E_UNKNOWN','unavailable']]){
